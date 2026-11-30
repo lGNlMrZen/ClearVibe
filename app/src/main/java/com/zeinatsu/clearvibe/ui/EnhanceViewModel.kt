@@ -198,26 +198,39 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun matchOrientation(
+    private fun alignToReference(
         rendered: Bitmap,
         reference: Bitmap?,
         meta: VideoMetadata
     ): Bitmap {
         var current = rendered
-        val refPortrait = reference?.let { it.height > it.width } ?: (meta.displayHeight > meta.displayWidth)
-        val refLandscape = reference?.let { it.width > it.height } ?: (meta.displayWidth > meta.displayHeight)
+        val ref = reference ?: return current
 
+        val refPortrait = ref.height > ref.width
+        val refLandscape = ref.width > ref.height
         val curPortrait = current.height > current.width
         val curLandscape = current.width > current.height
 
-        if (refPortrait && curLandscape) {
-            val angle = if (meta.rotation == 270) 270f else 90f
+        if ((refPortrait && curLandscape) || (refLandscape && curPortrait)) {
+            val angle = when (meta.rotation) {
+                90, 270 -> meta.rotation.toFloat()
+                else -> if (refPortrait) 90f else 270f
+            }
             val matrix = Matrix().apply { postRotate(angle) }
-            current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
-        } else if (refLandscape && curPortrait) {
-            val angle = if (meta.rotation == 90) 270f else 90f
-            val matrix = Matrix().apply { postRotate(angle) }
-            current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+            val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+            if (rotated != current) current.recycle()
+            current = rotated
+        }
+
+        if (current.width != ref.width || current.height != ref.height) {
+            val scaled = Bitmap.createScaledBitmap(
+                current,
+                ref.width.coerceAtLeast(2),
+                ref.height.coerceAtLeast(2),
+                true
+            )
+            if (scaled != current) current.recycle()
+            current = scaled
         }
         return current
     }
@@ -296,7 +309,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = matchOrientation(bmp, referenceBitmap, meta)
+                        renderedBitmap = alignToReference(bmp, referenceBitmap, meta)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
