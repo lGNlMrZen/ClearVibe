@@ -23,6 +23,10 @@ enum class EnhancePreset(val label: String, val params: EnhanceParams) {
     ANIME_2D(
         "Anime 2D",
         EnhanceParams(sharpness = 1.05f, denoise = 0.70f, clarity = 0.75f, upscale1080p = true)
+    ),
+    MANUAL(
+        "Manual",
+        EnhanceParams(sharpness = 0.80f, denoise = 0.40f, clarity = 0.60f, upscale1080p = true)
     )
 }
 
