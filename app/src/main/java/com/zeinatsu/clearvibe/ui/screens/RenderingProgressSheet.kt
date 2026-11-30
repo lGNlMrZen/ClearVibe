@@ -1,261 +1,239 @@
 package com.zeinatsu.clearvibe.ui.screens
 
-import android.content.Intent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zeinatsu.clearvibe.service.RenderStatus
-import com.zeinatsu.clearvibe.ui.EnhanceUiState
-import java.util.Locale
-import kotlin.math.roundToInt
+import com.zeinatsu.clearvibe.ui.EditorUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RenderingProgressBottomSheet(
-    state: EnhanceUiState,
+    state: EditorUiState,
     keepScreenAwake: Boolean,
     onKeepScreenAwakeChange: (Boolean) -> Unit,
     onCancelRender: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val modalBottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val status = state.renderStatus
-    val outRes = state.outputResolution
-
-    val progressInt = when (status) {
-        is RenderStatus.Running -> status.progress
-        is RenderStatus.Completed -> 100
-        else -> 0
-    }
-    val progressFloat = (progressInt / 100f).coerceIn(0f, 1f)
-
-    val etaFormatted = if (status is RenderStatus.Running && status.etaSeconds > 0L) {
-        val m = status.etaSeconds / 60
-        val s = status.etaSeconds % 60
-        String.format(Locale.US, "%02d:%02d", m, s)
-    } else if (status is RenderStatus.Completed) {
-        "00:00"
-    } else {
-        "Menghitung..."
-    }
-
-    val fpsLabel = if (status is RenderStatus.Running && status.fpsSpeed > 0f) {
-        "kecepatan ~${status.fpsSpeed.roundToInt()} fps"
-    } else {
-        "GPU OpenGL ES"
-    }
-
-    val frameCounterText = when (status) {
-        is RenderStatus.Running -> {
-            if (status.totalFrames > 0) {
-                "Memproses frame ${status.renderedFrames} / ${status.totalFrames}"
-            } else {
-                "Menyiapkan pipeline decoder & shader..."
-            }
-        }
-        is RenderStatus.Completed -> "Tersimpan di Movies/ClearVibe/${status.fileName}"
-        is RenderStatus.Failed -> status.message
-        else -> "Siap memproses"
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = modalBottomSheetState,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 24.dp, vertical = 12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = when (status) {
-                            is RenderStatus.Completed -> "Video Selesai!"
-                            is RenderStatus.Failed -> "Gagal Memproses"
-                            else -> "Memproses Video"
-                        },
-                        style = MaterialTheme.typography.headlineSmall
+            when (status) {
+                is RenderStatus.Running -> {
+                    val targetProgress = status.progress.coerceIn(0f, 1f)
+                    val animatedProgress by animateFloatAsState(
+                        targetValue = targetProgress,
+                        animationSpec = tween(
+                            durationMillis = 320,
+                            easing = FastOutSlowInEasing
+                        ),
+                        label = "smooth_render_progress"
                     )
+
+                    val shimmerTransition = rememberInfiniteTransition(label = "bar_shimmer")
+                    val shimmerOffset by shimmerTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 600f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "shimmer_offset"
+                    )
+
+                    val pulseAlpha by shimmerTransition.animateFloat(
+                        initialValue = 0.45f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "pulse_alpha"
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha))
+                        )
+                        Text(
+                            text = "Menjernihkan Video...",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Rendering GPU Shader Engine",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = state.metadata?.displayName ?: "Video",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-                SuggestionChip(
-                    onClick = {},
-                    label = {
-                        Text(
-                            if (status is RenderStatus.Completed) "• Selesai" else "• GPU Berjalan"
-                        )
-                    }
-                )
-            }
 
-            // Circular Progress Indicator Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            progress = { progressFloat },
-                            modifier = Modifier.size(130.dp),
-                            strokeWidth = 10.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (status is RenderStatus.Completed) {
-                                Icon(
-                                    Icons.Outlined.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(36.dp)
-                                )
-                            } else {
-                                Text("$progressInt%", style = MaterialTheme.typography.headlineMedium)
-                            }
-                            Text(
-                                if (status is RenderStatus.Completed) "Tersimpan" else "Sedang Berjalan",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        frameCounterText,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
+                    Spacer(modifier = Modifier.height(20.dp))
 
-            // Real-time Hardware Telemetry 2x2 Grid
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    label = "Sisa Waktu",
-                    value = etaFormatted,
-                    sub = fpsLabel
-                )
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    label = "Resolusi Output",
-                    value = if (outRes != null) "${minOf(outRes.first, outRes.second)}p" else "1080p",
-                    sub = if (outRes != null) "${outRes.first} × ${outRes.second}" else "Full HD"
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val temp = state.telemetry.temperatureCelsius
-                val tempStatus = if (temp < 41f) "Kondisi Optimal" else "Suhu Hangat"
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    label = "Suhu Perangkat",
-                    value = "${temp}°C",
-                    sub = tempStatus
-                )
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    label = "Penggunaan Memori",
-                    value = "${state.telemetry.usedRamGb} GB",
-                    sub = "dari ${state.telemetry.totalRamGb} GB RAM"
-                )
-            }
-
-            if (status is RenderStatus.Completed) {
-                Button(
-                    onClick = {
-                        val playIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(status.outputUri, "video/mp4")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        runCatching { context.startActivity(playIntent) }
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Putar Video Hasil")
-                }
-
-                FilledTonalButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("Selesai")
-                }
-            } else {
-                // Keep Screen Awake Switch
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.PhoneAndroid, contentDescription = null)
-                            Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "GPU Shader Pipeline Aktif",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${(animatedProgress * 100).toInt()}%",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Custom Smooth Animated Progress Bar with Shimmer
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        val primaryColor = MaterialTheme.colorScheme.primary
+                        val shimmerBrush = Brush.linearGradient(
+                            colors = listOf(
+                                primaryColor,
+                                primaryColor.copy(alpha = 0.65f),
+                                Color.White.copy(alpha = 0.7f),
+                                primaryColor
+                            ),
+                            start = Offset(shimmerOffset - 220f, 0f),
+                            end = Offset(shimmerOffset, 0f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(shimmerBrush)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Frame Diproses",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${status.framesProcessed} frame",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Sisa Waktu (ETA)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (status.etaSeconds > 0) "${status.etaSeconds} detik" else "Menghitung...",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Tetap aktifkan layar saat merender",
-                                style = MaterialTheme.typography.bodySmall
+                                text = "Jaga Layar Tetap Menyala",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Mencegah GPU masuk mode hemat daya saat render",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
@@ -263,43 +241,100 @@ fun RenderingProgressBottomSheet(
                             onCheckedChange = onKeepScreenAwakeChange
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCancelRender,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Text("Batalkan")
+                        }
+                        Button(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Proses di Latar Belakang")
+                        }
+                    }
                 }
 
-                FilledTonalButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("Lanjutkan di Latar Belakang")
+                is RenderStatus.Completed -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Penjernihan Selesai!",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Video tersimpan ke Galeri:\n${status.outputLabel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Selesai")
+                    }
                 }
 
-                TextButton(onClick = onCancelRender) {
-                    Text("Batalkan", color = MaterialTheme.colorScheme.error)
+                is RenderStatus.Error -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Gagal Memproses Video",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = status.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tutup")
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = "Menyiapkan Pipeline Render...",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
                 }
             }
-        }
-    }
-}
 
-@Composable
-fun MetricCard(modifier: Modifier = Modifier, label: String, value: String, sub: String) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(value, style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
