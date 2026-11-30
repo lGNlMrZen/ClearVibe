@@ -74,9 +74,9 @@ fun RenderingProgressBottomSheet(
         ) {
             when (status) {
                 is RenderStatus.Running -> {
-                    val targetProgress = status.progress.coerceIn(0f, 1f)
-                    val animatedProgress by animateFloatAsState(
-                        targetValue = targetProgress,
+                    val targetFraction = (status.progress / 100f).coerceIn(0f, 1f)
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = targetFraction,
                         animationSpec = tween(
                             durationMillis = 320,
                             easing = FastOutSlowInEasing
@@ -124,7 +124,7 @@ fun RenderingProgressBottomSheet(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = status.fileName.ifBlank { state.metadata?.displayName ?: "Video" },
+                        text = state.metadata?.displayName ?: "Video",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -142,7 +142,7 @@ fun RenderingProgressBottomSheet(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "${(animatedProgress * 100).toInt()}%",
+                            text = "${(animatedFraction * 100).toInt()}%",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -170,7 +170,7 @@ fun RenderingProgressBottomSheet(
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
+                                .fillMaxWidth(animatedFraction.coerceAtLeast(0.02f))
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .background(shimmerBrush)
@@ -196,7 +196,11 @@ fun RenderingProgressBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${status.currentFrame} frame",
+                                    text = if (status.totalFrames > 0) {
+                                        "${status.renderedFrames} / ${status.totalFrames} frame"
+                                    } else {
+                                        "${status.renderedFrames} frame"
+                                    },
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -208,7 +212,7 @@ fun RenderingProgressBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = if (status.etaSeconds > 0) "${status.etaSeconds} detik" else "Menghitung...",
+                                    text = if (status.etaSeconds > 0L) "${status.etaSeconds} detik" else "Menghitung...",
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -312,7 +316,7 @@ fun RenderingProgressBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = status.reason,
+                        text = status.message,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
