@@ -112,7 +112,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val uri = state.selectedUri ?: return
         val meta = state.metadata ?: return
-        val resLabel = if (state.params.upscale1080p) "1080p HD" else "${meta.displayHeight}p Asli"
+        val resLabel = if (state.params.upscale1080p) "1080p HD" else "${minOf(meta.displayWidth, meta.displayHeight)}p Asli"
 
         EnhanceForegroundService.start(
             context = getApplication(),
@@ -193,6 +193,18 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun alignBitmapToDisplay(bitmap: Bitmap, meta: VideoMetadata): Bitmap {
+        var current = bitmap
+        // Jika dimensi hasil render masih terbalik (misal width > height untuk video display portrait)
+        val expectsPortrait = meta.displayHeight > meta.displayWidth
+        val isLandscapeBitmap = current.width > current.height
+        if (expectsPortrait && isLandscapeBitmap && meta.rotation != 0) {
+            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
+            current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+        }
+        return current
+    }
+
     private fun renderSingleFrameWithGpu(
         uri: Uri,
         meta: VideoMetadata,
@@ -266,12 +278,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = if (meta.rotation != 0) {
-                            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
-                            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-                        } else {
-                            bmp
-                        }
+                        renderedBitmap = alignBitmapToDisplay(bmp, meta)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
