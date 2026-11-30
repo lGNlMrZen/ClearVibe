@@ -9,6 +9,8 @@ import android.media.MediaMuxer
 import android.net.Uri
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.math.max
+import kotlin.math.min
 
 class VideoEnhancerEngine(
     private val context: Context
@@ -27,11 +29,13 @@ class VideoEnhancerEngine(
         var eglHelper: EglRenderHelper? = null
         var muxerStarted = false
         var videoTrackIndex = -1
+        var audioMuxTrackIndex = -1
 
         try {
             extractor.setDataSource(context, inputUri, null)
             var inputVideoFormat: MediaFormat? = null
-            var audioTrackIndex = -1
+            var audioExtractorTrack = -1
+            var inputAudioFormat: MediaFormat? = null
 
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
@@ -39,30 +43,60 @@ class VideoEnhancerEngine(
                 if (mime.startsWith("video/") && inputVideoFormat == null) {
                     extractor.selectTrack(i)
                     inputVideoFormat = format
-                } else if (mime.startsWith("audio/") && audioTrackIndex < 0) {
-                    audioTrackIndex = i
+                } else if (mime.startsWith("audio/") && inputAudioFormat == null) {
+                    audioExtractorTrack = i
+                    inputAudioFormat = format
                 }
             }
 
             val vFormat = inputVideoFormat ?: error("Track video tidak ditemukan")
             val mime = vFormat.getString(MediaFormat.KEY_MIME) ?: error("MIME video kosong")
-            val srcWidth = vFormat.getInteger(MediaFormat.KEY_WIDTH)
-            val srcHeight = vFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val srcWidth = vFormat.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(64)
+            val srcHeight = vFormat.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(64)
+            val rotation = if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                vFormat.getInteger(MediaFormat.KEY_ROTATION)
+            } else {
+                0
+            }
+            val isRotated90Or270 = rotation == 90 || rotation == 270
+            val dispW = if (isRotated90Or270) srcHeight else srcWidth
+            val dispH = if (isRotated90Or270) srcWidth else srcHeight
+
             val durationUs = if (vFormat.containsKey(MediaFormat.KEY_DURATION)) {
                 vFormat.getLong(MediaFormat.KEY_DURATION)
             } else {
                 1_000_000L
             }
 
-            val outWidth = ((srcWidth.coerceAtLeast(64)) / 2) * 2
-            val outHeight = ((srcHeight.coerceAtLeast(64)) / 2) * 2
+            val (targetDispW, targetDispH) = if (params.upscale1080p) {
+                val targetShortSide = 1080
+                val currentShortSide = min(dispW, dispH)
+                if (currentShortSide < targetShortSide) {
+                    val scale = targetShortSide.toFloat() / currentShortSide.toFloat()
+                    val w = ((dispW * scale).toInt() / 2) * 2
+                    val h = ((dispH * scale).toInt() / 2) * 2
+                    max(w, 64) to max(h, 64)
+                } else {
+                    ((dispW / 2) * 2).coerceAtLeast(64) to ((dispH / 2) * 2).coerceAtLeast(64)
+                }
+            } else {
+                ((dispW / 2) * 2).coerceAtLeast(64) to ((dispH / 2) * 2).coerceAtLeast(64)
+            }
+
+            val outWidth = if (isRotated90Or270) targetDispH else targetDispW
+            val outHeight = if (isRotated90Or270) targetDispW else targetDispH
+
             val frameRate = if (vFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                 vFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
             } else {
                 30
             }
             val totalFramesEstimate = ((durationUs / 1_000_000.0) * frameRate).toInt().coerceAtLeast(1)
-            val bitrate = (outWidth * outHeight * frameRate * 0.14f).toInt().coerceIn(2_000_000, 18_000_000)
+            val bitrate = if (params.upscale1080p) {
+                (outWidth * outHeight * frameRate * 0.16f).toInt().coerceIn(6_000_000, 22_000_000)
+            } else {
+                (outWidth * outHeight * frameRate * 0.14f).toInt().coerceIn(2_500_000, 18_000_000)
+            }
 
             val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -85,8 +119,8 @@ class VideoEnhancerEngine(
             }
 
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
-                muxer.setOrientationHint(vFormat.getInteger(MediaFormat.KEY_ROTATION))
+            if (rotation != 0) {
+                muxer.setOrientationHint(rotation)
             }
 
             val startTimeMs = System.currentTimeMillis()
@@ -158,16 +192,21 @@ class VideoEnhancerEngine(
                     when {
                         encIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> draining = false
                         encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            if (muxerStarted) error("Format muxer berubah setelah dimulai")
-                            videoTrackIndex = muxer.addTrack(encoder.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
+                            if (!muxerStarted) {
+                                videoTrackIndex = muxer.addTrack(encoder.outputFormat)
+                                if (inputAudioFormat != null && isMp4CompatibleAudio(inputAudioFormat)) {
+                                    audioMuxTrackIndex = runCatching { muxer.addTrack(inputAudioFormat) }.getOrDefault(-1)
+                                }
+                                muxer.start()
+                                muxerStarted = true
+                            }
                         }
                         encIdx >= 0 -> {
                             val encBuf: ByteBuffer? = encoder.getOutputBuffer(encIdx)
                             if ((outBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                                 outBufferInfo.size > 0 &&
                                 muxerStarted &&
+                                videoTrackIndex >= 0 &&
                                 encBuf != null
                             ) {
                                 encBuf.position(outBufferInfo.offset)
@@ -184,14 +223,14 @@ class VideoEnhancerEngine(
                 }
             }
 
-            if (!isCancelled() && muxerStarted && audioTrackIndex >= 0) {
-                copyAudioTrack(context, inputUri, audioTrackIndex, muxer)
+            if (!isCancelled() && muxerStarted && audioExtractorTrack >= 0 && audioMuxTrackIndex >= 0) {
+                copyAudioTrack(context, inputUri, audioExtractorTrack, muxer, audioMuxTrackIndex)
             }
 
             if (!isCancelled()) {
                 val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.1)
                 val fpsSpeed = (renderedFrames / elapsedSec).toFloat()
-                onProgress(100, 0L, renderedFrames, maxOf(totalFramesEstimate, renderedFrames), fpsSpeed)
+                onProgress(100, 0L, renderedFrames, max(totalFramesEstimate, renderedFrames), fpsSpeed)
             }
         } finally {
             runCatching { decoder?.stop(); decoder?.release() }
@@ -202,37 +241,53 @@ class VideoEnhancerEngine(
         }
     }
 
+    private fun isMp4CompatibleAudio(format: MediaFormat): Boolean {
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
+        return mime == MediaFormat.MIMETYPE_AUDIO_AAC ||
+            mime.startsWith("audio/mp4a") ||
+            mime == MediaFormat.MIMETYPE_AUDIO_MPEG
+    }
+
     private fun copyAudioTrack(
         context: Context,
         inputUri: Uri,
         audioTrackIndex: Int,
-        muxer: MediaMuxer
+        muxer: MediaMuxer,
+        muxAudioIdx: Int
     ) {
         val audioExtractor = MediaExtractor()
         try {
             audioExtractor.setDataSource(context, inputUri, null)
-            val format = audioExtractor.getTrackFormat(audioTrackIndex)
-            val muxAudioIdx = muxer.addTrack(format)
             audioExtractor.selectTrack(audioTrackIndex)
 
-            val buffer = ByteBuffer.allocate(256 * 1024)
+            val format = audioExtractor.getTrackFormat(audioTrackIndex)
+            val maxBufSize = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(65536)
+            } else {
+                256 * 1024
+            }
+            val buffer = ByteBuffer.allocate(maxBufSize)
             val info = MediaCodec.BufferInfo()
+
             while (true) {
                 val size = audioExtractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                info.offset = 0
-                info.size = size
-                info.presentationTimeUs = audioExtractor.sampleTime
-                info.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME
-                } else {
-                    0
+                val sampleTime = audioExtractor.sampleTime
+                if (sampleTime >= 0L) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = sampleTime
+                    info.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(muxAudioIdx, buffer, info)
                 }
-                muxer.writeSampleData(muxAudioIdx, buffer, info)
                 audioExtractor.advance()
             }
         } catch (_: Exception) {
-            // Lewati audio bila tidak kompatibel dengan MP4 muxer
+            // Hindari crash bila sample audio tidak kompatibel
         } finally {
             runCatching { audioExtractor.release() }
         }
