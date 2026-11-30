@@ -8,6 +8,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -287,6 +288,13 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             val scale = minOf(1f, 720f / maxOf(rawW, rawH))
             val pW = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(64)
             val pH = ((rawH * scale).toInt() / 2 * 2).coerceAtLeast(64)
+
+            // Beberapa perangkat memasukkan rotasi video ke transform matrix SurfaceTexture,
+            // sebagian lagi tidak. Matikan supaya output GL selalu mentah (belum diputar),
+            // lalu rotasi diterapkan satu kali saja lewat normalizeOrientation().
+            if (Build.VERSION.SDK_INT >= 23) {
+                format.setInteger(MediaFormat.KEY_ROTATION, 0)
+            }
 
             eglHelper = EglRenderHelper(pW, pH, encoderInputSurface = null)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
