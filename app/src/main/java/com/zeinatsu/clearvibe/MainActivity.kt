@@ -46,6 +46,7 @@ import com.zeinatsu.clearvibe.ui.screens.ModelsScreen
 import com.zeinatsu.clearvibe.ui.screens.QueueScreen
 import com.zeinatsu.clearvibe.ui.screens.RenderingProgressBottomSheet
 import com.zeinatsu.clearvibe.ui.screens.SettingsScreen
+import com.zeinatsu.clearvibe.ui.screens.SplashScreen
 import com.zeinatsu.clearvibe.ui.theme.ClearVibeTheme
 import com.zeinatsu.clearvibe.ui.theme.LocalThemeController
 import com.zeinatsu.clearvibe.ui.theme.PastelPalette
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
             val vm: EnhanceViewModel = viewModel()
             val uiState by vm.uiState.collectAsState()
 
+            var showSplash by remember { mutableStateOf(true) }
             var themeMode by remember { mutableStateOf(initialMode) }
             var currentPalette by remember { mutableStateOf(initialPalette) }
             var smoothAnimations by remember { mutableStateOf(initialAnim) }
@@ -133,124 +135,130 @@ class MainActivity : ComponentActivity() {
                     palette = currentPalette,
                     smoothAnimations = smoothAnimations
                 ) {
-                    val navController = rememberNavController()
-                    val navBackStackEntry by navController.currentBackStackEntryAsState()
-                    val currentDestination = navBackStackEntry?.destination?.route
+                    if (showSplash) {
+                        SplashScreen(
+                            onFinished = { showSplash = false }
+                        )
+                    } else {
+                        val navController = rememberNavController()
+                        val navBackStackEntry by navController.currentBackStackEntryAsState()
+                        val currentDestination = navBackStackEntry?.destination?.route
 
-                    val videoPickerLauncher = rememberLauncherForActivityResult(
-                        ActivityResultContracts.PickVisualMedia()
-                    ) { uri ->
-                        if (uri != null) {
-                            vm.onVideoSelected(uri) {
-                                navController.navigate(Screen.Editor.route) {
-                                    launchSingleTop = true
+                        val videoPickerLauncher = rememberLauncherForActivityResult(
+                            ActivityResultContracts.PickVisualMedia()
+                        ) { uri ->
+                            if (uri != null) {
+                                vm.onVideoSelected(uri) {
+                                    navController.navigate(Screen.Editor.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Scaffold(
-                        bottomBar = {
-                            if (currentDestination != Screen.Editor.route) {
-                                NavigationBar {
-                                    val items = listOf(
-                                        Screen.Home,
-                                        Screen.Models,
-                                        Screen.Queue,
-                                        Screen.Settings
-                                    )
-                                    items.forEach { screen ->
-                                        val selected = currentDestination == screen.route
-                                        NavigationBarItem(
-                                            icon = { Icon(screen.icon, contentDescription = screen.title) },
-                                            label = { Text(screen.title) },
-                                            selected = selected,
-                                            onClick = {
-                                                if (!selected) {
-                                                    navController.navigate(screen.route) {
-                                                        popUpTo(navController.graph.startDestinationId) {
-                                                            saveState = true
+                        Scaffold(
+                            bottomBar = {
+                                if (currentDestination != Screen.Editor.route) {
+                                    NavigationBar {
+                                        val items = listOf(
+                                            Screen.Home,
+                                            Screen.Models,
+                                            Screen.Queue,
+                                            Screen.Settings
+                                        )
+                                        items.forEach { screen ->
+                                            val selected = currentDestination == screen.route
+                                            NavigationBarItem(
+                                                icon = { Icon(screen.icon, contentDescription = screen.title) },
+                                                label = { Text(screen.title) },
+                                                selected = selected,
+                                                onClick = {
+                                                    if (!selected) {
+                                                        navController.navigate(screen.route) {
+                                                            popUpTo(navController.graph.startDestinationId) {
+                                                                saveState = true
+                                                            }
+                                                            launchSingleTop = true
+                                                            restoreState = true
                                                         }
-                                                        launchSingleTop = true
-                                                        restoreState = true
                                                     }
                                                 }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    ) { innerPadding ->
-                        NavHost(
-                            navController = navController,
-                            startDestination = Screen.Home.route,
-                            modifier = Modifier.padding(innerPadding)
-                        ) {
-                            composable(Screen.Home.route) {
-                                HomeScreen(
-                                    hasActiveVideo = uiState.selectedUri != null,
-                                    onPickVideo = {
-                                        videoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                        )
-                                    },
-                                    onResumeEditor = {
-                                        navController.navigate(Screen.Editor.route)
-                                    },
-                                    onNavigateToSettings = {
-                                        navController.navigate(Screen.Settings.route)
-                                    }
-                                )
-                            }
-                            composable(Screen.Models.route) {
-                                ModelsScreen()
-                            }
-                            composable(Screen.Queue.route) {
-                                QueueScreen(
-                                    state = uiState,
-                                    onOpenProgressSheet = { isRenderingSheetVisible = true }
-                                )
-                            }
-                            composable(Screen.Settings.route) {
-                                SettingsScreen(
-                                    onBack = {
-                                        if (!navController.popBackStack()) {
-                                            navController.navigate(Screen.Home.route)
+                                            )
                                         }
                                     }
-                                )
-                            }
-                            composable(Screen.Editor.route) {
-                                EditorScreen(
-                                    state = uiState,
-                                    onBack = { navController.popBackStack() },
-                                    onSelectPreset = vm::applyPreset,
-                                    onUpdateParams = vm::updateParams,
-                                    onStartRender = {
-                                        vm.startExport()
-                                        isRenderingSheetVisible = true
-                                    }
-                                )
-                            }
-                        }
-
-                        if (isRenderingSheetVisible) {
-                            RenderingProgressBottomSheet(
-                                state = uiState,
-                                keepScreenAwake = keepScreenAwake,
-                                onKeepScreenAwakeChange = { keepScreenAwake = it },
-                                onCancelRender = {
-                                    vm.cancelExport()
-                                    isRenderingSheetVisible = false
-                                },
-                                onDismiss = {
-                                    if (uiState.renderStatus !is RenderStatus.Running) {
-                                        vm.dismissRenderStatus()
-                                    }
-                                    isRenderingSheetVisible = false
                                 }
-                            )
+                            }
+                        ) { innerPadding ->
+                            NavHost(
+                                navController = navController,
+                                startDestination = Screen.Home.route,
+                                modifier = Modifier.padding(innerPadding)
+                            ) {
+                                composable(Screen.Home.route) {
+                                    HomeScreen(
+                                        hasActiveVideo = uiState.selectedUri != null,
+                                        onPickVideo = {
+                                            videoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                            )
+                                        },
+                                        onResumeEditor = {
+                                            navController.navigate(Screen.Editor.route)
+                                        },
+                                        onNavigateToSettings = {
+                                            navController.navigate(Screen.Settings.route)
+                                        }
+                                    )
+                                }
+                                composable(Screen.Models.route) {
+                                    ModelsScreen()
+                                }
+                                composable(Screen.Queue.route) {
+                                    QueueScreen(
+                                        state = uiState,
+                                        onOpenProgressSheet = { isRenderingSheetVisible = true }
+                                    )
+                                }
+                                composable(Screen.Settings.route) {
+                                    SettingsScreen(
+                                        onBack = {
+                                            if (!navController.popBackStack()) {
+                                                navController.navigate(Screen.Home.route)
+                                            }
+                                        }
+                                    )
+                                }
+                                composable(Screen.Editor.route) {
+                                    EditorScreen(
+                                        state = uiState,
+                                        onBack = { navController.popBackStack() },
+                                        onSelectPreset = vm::applyPreset,
+                                        onUpdateParams = vm::updateParams,
+                                        onStartRender = {
+                                            vm.startExport()
+                                            isRenderingSheetVisible = true
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (isRenderingSheetVisible) {
+                                RenderingProgressBottomSheet(
+                                    state = uiState,
+                                    keepScreenAwake = keepScreenAwake,
+                                    onKeepScreenAwakeChange = { keepScreenAwake = it },
+                                    onCancelRender = {
+                                        vm.cancelExport()
+                                        isRenderingSheetVisible = false
+                                    },
+                                    onDismiss = {
+                                        if (uiState.renderStatus !is RenderStatus.Running) {
+                                            vm.dismissRenderStatus()
+                                        }
+                                        isRenderingSheetVisible = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
