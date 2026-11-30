@@ -93,7 +93,7 @@ class EglRenderHelper(
             setDefaultBufferSize(width, height)
         }
         decoderSurface = Surface(surfaceTexture)
-        shaderProgram = ShaderProgram()
+        shaderProgram = ShaderProgram(isExternalOes = true)
     }
 
     fun makeCurrent() {
@@ -140,18 +140,20 @@ class EglRenderHelper(
     }
 
     fun release() {
-        decoderSurface?.release()
-        surfaceTexture?.release()
-        shaderProgram?.release()
+        runCatching { decoderSurface?.release() }
+        runCatching { surfaceTexture?.release() }
+        runCatching { shaderProgram?.release() }
         if (oesTextureId != 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0) }
         }
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            EGL14.eglDestroySurface(eglDisplay, eglSurface)
-            EGL14.eglDestroyContext(eglDisplay, eglContext)
-            EGL14.eglReleaseThread()
-            EGL14.eglTerminate(eglDisplay)
+            runCatching {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglReleaseThread()
+                EGL14.eglTerminate(eglDisplay)
+            }
         }
         eglDisplay = EGL14.EGL_NO_DISPLAY
         eglContext = EGL14.EGL_NO_CONTEXT
