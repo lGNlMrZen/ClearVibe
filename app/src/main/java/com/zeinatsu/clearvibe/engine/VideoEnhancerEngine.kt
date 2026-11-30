@@ -7,31 +7,19 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import java.io.File
 import java.nio.ByteBuffer
-
-data class ExportProgress(
-    val progress: Float,
-    val framesProcessed: Int,
-    val etaSeconds: Int
-)
 
 class VideoEnhancerEngine(
     private val context: Context
 ) {
-    @Volatile
-    private var cancelled = false
-
-    fun cancel() {
-        cancelled = true
-    }
-
     fun enhanceVideo(
         inputUri: Uri,
-        outputUri: Uri,
+        outputFile: File,
         params: EnhanceParams,
-        onProgress: (ExportProgress) -> Unit
+        isCancelled: () -> Boolean,
+        onProgress: (percent: Int, etaSeconds: Long, renderedFrames: Int, totalFrames: Int, fpsSpeed: Float) -> Unit
     ) {
-        cancelled = false
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -44,7 +32,6 @@ class VideoEnhancerEngine(
             extractor.setDataSource(context, inputUri, null)
             var inputVideoFormat: MediaFormat? = null
             var audioTrackIndex = -1
-            var audioFormat: MediaFormat? = null
 
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
@@ -52,9 +39,8 @@ class VideoEnhancerEngine(
                 if (mime.startsWith("video/") && inputVideoFormat == null) {
                     extractor.selectTrack(i)
                     inputVideoFormat = format
-                } else if (mime.startsWith("audio/") && audioFormat == null) {
+                } else if (mime.startsWith("audio/") && audioTrackIndex < 0) {
                     audioTrackIndex = i
-                    audioFormat = format
                 }
             }
 
@@ -75,6 +61,7 @@ class VideoEnhancerEngine(
             } else {
                 30
             }
+            val totalFramesEstimate = ((durationUs / 1_000_000.0) * frameRate).toInt().coerceAtLeast(1)
             val bitrate = (outWidth * outHeight * frameRate * 0.14f).toInt().coerceIn(2_000_000, 18_000_000)
 
             val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
@@ -97,16 +84,13 @@ class VideoEnhancerEngine(
                 start()
             }
 
-            val pfd = context.contentResolver.openFileDescriptor(outputUri, "rw")
-                ?: error("Tidak dapat membuka file output")
-
-            muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                 muxer.setOrientationHint(vFormat.getInteger(MediaFormat.KEY_ROTATION))
             }
 
             val startTimeMs = System.currentTimeMillis()
-            var framesProcessed = 0
+            var renderedFrames = 0
             var inputDone = false
             var decoderDone = false
             var encoderDone = false
@@ -114,7 +98,7 @@ class VideoEnhancerEngine(
             val inBufferInfo = MediaCodec.BufferInfo()
             val outBufferInfo = MediaCodec.BufferInfo()
 
-            while (!encoderDone && !cancelled) {
+            while (!encoderDone && !isCancelled()) {
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
@@ -144,25 +128,21 @@ class VideoEnhancerEngine(
                             eglHelper.setPresentationTime(inBufferInfo.presentationTimeUs * 1_000L)
                             eglHelper.swapBuffers()
 
-                            framesProcessed++
-                            val rawRatio = if (durationUs > 0L) {
-                                (inBufferInfo.presentationTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.99f)
+                            renderedFrames++
+                            val ratio = if (durationUs > 0L) {
+                                (inBufferInfo.presentationTimeUs.toDouble() / durationUs.toDouble()).coerceIn(0.0, 0.99)
                             } else {
-                                0.5f
+                                0.5
                             }
-                            val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000f).coerceAtLeast(0.1f)
-                            val eta = if (rawRatio > 0.03f) {
-                                ((elapsedSec / rawRatio) - elapsedSec).toInt().coerceAtLeast(1)
+                            val percent = (ratio * 100.0).toInt().coerceIn(0, 99)
+                            val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.1)
+                            val fpsSpeed = (renderedFrames / elapsedSec).toFloat()
+                            val eta = if (ratio > 0.03) {
+                                ((elapsedSec / ratio) - elapsedSec).toLong().coerceAtLeast(1L)
                             } else {
-                                0
+                                0L
                             }
-                            onProgress(
-                                ExportProgress(
-                                    progress = rawRatio,
-                                    framesProcessed = framesProcessed,
-                                    etaSeconds = eta
-                                )
-                            )
+                            onProgress(percent, eta, renderedFrames, totalFramesEstimate, fpsSpeed)
                         }
 
                         if (isEos) {
@@ -173,7 +153,7 @@ class VideoEnhancerEngine(
                 }
 
                 var draining = true
-                while (draining && !cancelled) {
+                while (draining && !isCancelled()) {
                     val encIdx = encoder.dequeueOutputBuffer(outBufferInfo, 10_000)
                     when {
                         encIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> draining = false
@@ -204,18 +184,14 @@ class VideoEnhancerEngine(
                 }
             }
 
-            if (!cancelled && muxerStarted && audioTrackIndex >= 0 && audioFormat != null) {
+            if (!isCancelled() && muxerStarted && audioTrackIndex >= 0) {
                 copyAudioTrack(context, inputUri, audioTrackIndex, muxer)
             }
 
-            if (!cancelled) {
-                onProgress(
-                    ExportProgress(
-                        progress = 1f,
-                        framesProcessed = framesProcessed,
-                        etaSeconds = 0
-                    )
-                )
+            if (!isCancelled()) {
+                val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.1)
+                val fpsSpeed = (renderedFrames / elapsedSec).toFloat()
+                onProgress(100, 0L, renderedFrames, maxOf(totalFramesEstimate, renderedFrames), fpsSpeed)
             }
         } finally {
             runCatching { decoder?.stop(); decoder?.release() }
@@ -256,7 +232,7 @@ class VideoEnhancerEngine(
                 audioExtractor.advance()
             }
         } catch (_: Exception) {
-            // Lewati audio bila format tidak didukung muxer MP4
+            // Lewati audio bila tidak kompatibel dengan MP4 muxer
         } finally {
             runCatching { audioExtractor.release() }
         }
