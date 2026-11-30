@@ -11,8 +11,8 @@
         android:strokeWidth="1.6"
         android:strokeColor="#A1A1AA"
         android:strokeLineCap="round"
-        android:dashWidth="4"
-        android:dashGap="4"
+        android:dashWidth="4dp"
+        android:dashGap="4dp"
         android:fillColor="#00000000" />
 
     <!-- Glass Squircle Container -->
