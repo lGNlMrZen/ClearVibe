@@ -2,6 +2,7 @@ package com.zeinatsu.clearvibe.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 data class EditorUiState(
     val selectedUri: Uri? = null,
@@ -205,6 +207,28 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return rotated
     }
 
+    private fun computeDiffScore(a: Bitmap, b: Bitmap): Float {
+        val sampleW = 48
+        val sampleH = 48
+        val sa = Bitmap.createScaledBitmap(a, sampleW, sampleH, false)
+        val sb = Bitmap.createScaledBitmap(b, sampleW, sampleH, false)
+        var diffSum = 0f
+        var count = 0
+        for (y in 0 until sampleH step 2) {
+            for (x in 0 until sampleW step 2) {
+                val ca = sa.getPixel(x, y)
+                val cb = sb.getPixel(x, y)
+                val la = 0.299f * Color.red(ca) + 0.587f * Color.green(ca) + 0.114f * Color.blue(ca)
+                val lb = 0.299f * Color.red(cb) + 0.587f * Color.green(cb) + 0.114f * Color.blue(cb)
+                diffSum += abs(la - lb)
+                count++
+            }
+        }
+        if (sa != a) sa.recycle()
+        if (sb != b) sb.recycle()
+        return if (count > 0) diffSum / count else 0f
+    }
+
     private fun alignToReference(
         rendered: Bitmap,
         reference: Bitmap?
@@ -226,7 +250,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             guard++
         }
 
-        if (current.width != ref.width || current.height != ref.height) {
+        var normalized = if (current.width != ref.width || current.height != ref.height) {
             val scaled = Bitmap.createScaledBitmap(
                 current,
                 ref.width.coerceAtLeast(2),
@@ -234,9 +258,23 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                 true
             )
             if (scaled != current) current.recycle()
-            current = scaled
+            scaled
+        } else {
+            current
         }
-        return current
+
+        val normalScore = computeDiffScore(normalized, ref)
+        val rotated180 = rotateBitmap(normalized.copy(normalized.config ?: Bitmap.Config.ARGB_8888, false), 180f)
+        val flippedScore = computeDiffScore(rotated180, ref)
+
+        if (flippedScore < normalScore * 0.85f) {
+            normalized.recycle()
+            normalized = rotated180
+        } else {
+            rotated180.recycle()
+        }
+
+        return normalized
     }
 
     private fun renderSingleFrameWithGpu(
