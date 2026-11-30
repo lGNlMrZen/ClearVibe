@@ -97,7 +97,7 @@ fun EditorScreen(
                             maxLines = 1
                         )
                         if (meta != null) {
-                            val targetRes = if (params.upscaleTo1080p) {
+                            val targetRes = if (params.upscale1080p) {
                                 val outH = maxOf(meta.displayHeight, (maxOf(meta.displayWidth, meta.displayHeight) * 0.5625f).toInt())
                                 "→ ${outH}p"
                             } else {
@@ -137,7 +137,6 @@ fun EditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            // Interactive Before/After Split Preview Card
             BeforeAfterSplitPreview(
                 beforeBitmap = state.beforePreview,
                 afterBitmap = state.afterPreview,
@@ -146,7 +145,6 @@ fun EditorScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Preset Chips
             Text(
                 text = "PRESET PENJERNIH",
                 style = MaterialTheme.typography.labelLarge,
@@ -168,7 +166,6 @@ fun EditorScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Fine-tuning Sliders Card
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
@@ -202,7 +199,6 @@ fun EditorScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Upscale Toggle Card
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
@@ -230,8 +226,8 @@ fun EditorScreen(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Switch(
-                        checked = params.upscaleTo1080p,
-                        onCheckedChange = { onUpdateParams(params.copy(upscaleTo1080p = it)) }
+                        checked = params.upscale1080p,
+                        onCheckedChange = { onUpdateParams(params.copy(upscale1080p = it)) }
                     )
                 }
             }
@@ -279,7 +275,6 @@ private fun BeforeAfterSplitPreview(
                     }
                 }
         ) {
-            // Layer 1 (Kanan): Sesudah (Enhanced GPU)
             if (afterBitmap != null) {
                 Image(
                     bitmap = afterBitmap.asImageBitmap(),
@@ -289,7 +284,6 @@ private fun BeforeAfterSplitPreview(
                 )
             }
 
-            // Layer 2 (Kiri): Sebelum (Original) ter-clip berdasarkan splitFraction
             if (beforeBitmap != null) {
                 Image(
                     bitmap = beforeBitmap.asImageBitmap(),
@@ -305,7 +299,6 @@ private fun BeforeAfterSplitPreview(
                 )
             }
 
-            // Garis pemisah & handle geser
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val x = size.width * splitFraction
                 drawLine(
@@ -316,7 +309,6 @@ private fun BeforeAfterSplitPreview(
                 )
             }
 
-            // Handle bulat di tengah garis pemisah
             Box(
                 modifier = Modifier
                     .fillMaxWidth(splitFraction)
@@ -340,7 +332,6 @@ private fun BeforeAfterSplitPreview(
                 }
             }
 
-            // Label Badge Sebelum & Sesudah
             Surface(
                 color = Color.Black.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(8.dp),
