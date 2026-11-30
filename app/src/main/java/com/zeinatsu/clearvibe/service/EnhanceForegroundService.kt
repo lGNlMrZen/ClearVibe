@@ -69,6 +69,7 @@ class EnhanceForegroundService : Service() {
                 cancelledFlag.set(true)
                 currentJob?.cancel()
                 _renderStatus.value = RenderStatus.Cancelled
+                dismissProgressNotification()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -93,6 +94,8 @@ class EnhanceForegroundService : Service() {
     private fun startRender(inputUri: Uri, resolutionLabel: String, params: EnhanceParams) {
         currentJob?.cancel()
         cancelledFlag.set(false)
+        dismissProgressNotification()
+
         _renderStatus.value = RenderStatus.Running(
             progress = 0,
             etaSeconds = 0L,
@@ -115,33 +118,52 @@ class EnhanceForegroundService : Service() {
                     params = params,
                     isCancelled = { cancelledFlag.get() },
                     onProgress = { percent, eta, rendered, total, fps ->
-                        _renderStatus.value = RenderStatus.Running(percent, eta, rendered, total, fps)
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotifTime >= 800L) {
-                            lastNotifTime = now
-                            val nm = getSystemService(NotificationManager::class.java)
-                            nm.notify(NOTIFICATION_ID, buildProgressNotification(percent, eta))
+                        if (!cancelledFlag.get()) {
+                            _renderStatus.value = RenderStatus.Running(percent, eta, rendered, total, fps)
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifTime >= 450L || percent >= 100) {
+                                lastNotifTime = now
+                                val nm = getSystemService(NotificationManager::class.java)
+                                nm.notify(NOTIFICATION_ID, buildProgressNotification(percent, eta))
+                            }
                         }
                     }
                 )
+
+                if (cancelledFlag.get()) {
+                    _renderStatus.value = RenderStatus.Cancelled
+                    return@launch
+                }
 
                 val (savedUri, fileName) = saveToGallery(tempFile)
                 _exportHistory.value = listOf(
                     ExportHistoryItem(fileName = fileName, outputUri = savedUri, resolutionLabel = resolutionLabel)
                 ) + _exportHistory.value
+                dismissProgressNotification()
                 _renderStatus.value = RenderStatus.Completed(savedUri, fileName)
                 showCompletedNotification(fileName)
             } catch (_: InterruptedException) {
+                dismissProgressNotification()
                 _renderStatus.value = RenderStatus.Cancelled
             } catch (e: Exception) {
+                dismissProgressNotification()
                 if (!cancelledFlag.get()) {
                     _renderStatus.value = RenderStatus.Failed(e.message ?: "Gagal memproses video")
+                } else {
+                    _renderStatus.value = RenderStatus.Cancelled
                 }
             } finally {
                 if (tempFile.exists()) tempFile.delete()
-                stopForeground(STOP_FOREGROUND_DETACH)
+                dismissProgressNotification()
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+        }
+    }
+
+    private fun dismissProgressNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
     }
 
@@ -234,6 +256,7 @@ class EnhanceForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        dismissProgressNotification()
         serviceScope.cancel()
         super.onDestroy()
     }
