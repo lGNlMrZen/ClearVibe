@@ -204,24 +204,14 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         meta: VideoMetadata
     ): Bitmap {
         var current = rendered
-        val ref = reference ?: return current
-
-        val refPortrait = ref.height > ref.width
-        val refLandscape = ref.width > ref.height
-        val curPortrait = current.height > current.width
-        val curLandscape = current.width > current.height
-
-        if ((refPortrait && curLandscape) || (refLandscape && curPortrait)) {
-            val angle = when (meta.rotation) {
-                90, 270 -> meta.rotation.toFloat()
-                else -> if (refPortrait) 90f else 270f
-            }
-            val matrix = Matrix().apply { postRotate(angle) }
+        if (meta.rotation == 90 || meta.rotation == 180 || meta.rotation == 270) {
+            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
             val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
             if (rotated != current) current.recycle()
             current = rotated
         }
 
+        val ref = reference ?: return current
         if (current.width != ref.width || current.height != ref.height) {
             val scaled = Bitmap.createScaledBitmap(
                 current,
