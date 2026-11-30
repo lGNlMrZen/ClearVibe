@@ -2,7 +2,6 @@ package com.zeinatsu.clearvibe.ui
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Matrix
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -27,7 +26,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 data class EditorUiState(
     val selectedUri: Uri? = null,
@@ -183,7 +181,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
 
             val maxDim = 720f
             val scale = minOf(1f, maxDim / maxOf(raw.width, raw.height))
-            if (scale < 1f) {
+            val scaled = if (scale < 1f) {
                 Bitmap.createScaledBitmap(
                     raw,
                     (raw.width * scale).toInt().coerceAtLeast(2),
@@ -193,6 +191,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 raw
             }
+            normalizeOrientation(scaled, meta)
         } catch (_: Exception) {
             null
         } finally {
@@ -207,50 +206,40 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return rotated
     }
 
-    private fun computeDiffScore(a: Bitmap, b: Bitmap): Float {
-        val sampleW = 48
-        val sampleH = 48
-        val sa = Bitmap.createScaledBitmap(a, sampleW, sampleH, false)
-        val sb = Bitmap.createScaledBitmap(b, sampleW, sampleH, false)
-        var diffSum = 0f
-        var count = 0
-        for (y in 0 until sampleH step 2) {
-            for (x in 0 until sampleW step 2) {
-                val ca = sa.getPixel(x, y)
-                val cb = sb.getPixel(x, y)
-                val la = 0.299f * Color.red(ca) + 0.587f * Color.green(ca) + 0.114f * Color.blue(ca)
-                val lb = 0.299f * Color.red(cb) + 0.587f * Color.green(cb) + 0.114f * Color.blue(cb)
-                diffSum += abs(la - lb)
-                count++
-            }
+    /** Apakah tampilan video seharusnya portrait (setelah rotasi metadata diterapkan). */
+    private fun expectsPortrait(meta: VideoMetadata): Boolean {
+        val swapped = meta.rotation == 90 || meta.rotation == 270
+        val w = if (swapped) meta.height else meta.width
+        val h = if (swapped) meta.width else meta.height
+        return h > w
+    }
+
+    /**
+     * Satu aturan orientasi untuk frame "Sebelum" dan "Sesudah":
+     * kalau bentuk bitmap tidak cocok dengan orientasi tampilan yang seharusnya,
+     * putar sebesar meta.rotation.
+     *
+     * Jika hasil miring ke arah sebaliknya, ganti ke (360 - meta.rotation).
+     */
+    private fun normalizeOrientation(bmp: Bitmap, meta: VideoMetadata): Bitmap {
+        if (meta.rotation == 0) return bmp
+        val isPortrait = bmp.height > bmp.width
+        return if (isPortrait != expectsPortrait(meta)) {
+            rotateBitmap(bmp, meta.rotation.toFloat())
+        } else {
+            bmp
         }
-        if (sa != a) sa.recycle()
-        if (sb != b) sb.recycle()
-        return if (count > 0) diffSum / count else 0f
     }
 
     private fun alignToReference(
         rendered: Bitmap,
-        reference: Bitmap?
+        reference: Bitmap?,
+        meta: VideoMetadata
     ): Bitmap {
-        var current = rendered
+        var current = normalizeOrientation(rendered, meta)
         val ref = reference ?: return current
 
-        val refPortrait = ref.height > ref.width
-        val refLandscape = ref.width > ref.height
-
-        var guard = 0
-        while (guard < 3) {
-            val curPortrait = current.height > current.width
-            val curLandscape = current.width > current.height
-            if ((refPortrait && curPortrait) || (refLandscape && curLandscape) || (!refPortrait && !refLandscape)) {
-                break
-            }
-            current = rotateBitmap(current, 90f)
-            guard++
-        }
-
-        var normalized = if (current.width != ref.width || current.height != ref.height) {
+        if (current.width != ref.width || current.height != ref.height) {
             val scaled = Bitmap.createScaledBitmap(
                 current,
                 ref.width.coerceAtLeast(2),
@@ -258,23 +247,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                 true
             )
             if (scaled != current) current.recycle()
-            scaled
-        } else {
-            current
+            current = scaled
         }
-
-        val normalScore = computeDiffScore(normalized, ref)
-        val rotated180 = rotateBitmap(normalized.copy(normalized.config ?: Bitmap.Config.ARGB_8888, false), 180f)
-        val flippedScore = computeDiffScore(rotated180, ref)
-
-        if (flippedScore < normalScore * 0.85f) {
-            normalized.recycle()
-            normalized = rotated180
-        } else {
-            rotated180.recycle()
-        }
-
-        return normalized
+        return current
     }
 
     private fun renderSingleFrameWithGpu(
@@ -351,7 +326,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = alignToReference(bmp, referenceBitmap)
+                        renderedBitmap = alignToReference(bmp, referenceBitmap, meta)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
