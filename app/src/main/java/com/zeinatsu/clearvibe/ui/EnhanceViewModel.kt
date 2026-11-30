@@ -1,22 +1,24 @@
 package com.zeinatsu.clearvibe.ui
 
-import android.app.ActivityManager
 import android.app.Application
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.BatteryManager
+import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeinatsu.clearvibe.engine.EglRenderHelper
 import com.zeinatsu.clearvibe.engine.EnhanceParams
 import com.zeinatsu.clearvibe.engine.EnhancePreset
-import com.zeinatsu.clearvibe.engine.VideoEnhancerEngine
 import com.zeinatsu.clearvibe.engine.VideoMetadata
 import com.zeinatsu.clearvibe.service.EnhanceForegroundService
-import com.zeinatsu.clearvibe.service.ExportHistoryItem
+import com.zeinatsu.clearvibe.service.RenderRepository
 import com.zeinatsu.clearvibe.service.RenderStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,155 +29,268 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
-data class HardwareTelemetry(
-    val temperatureCelsius: Float = 36.5f,
-    val usedRamGb: Float = 3.2f,
-    val totalRamGb: Float = 6.0f
-)
-
-data class EnhanceUiState(
+data class EditorUiState(
     val selectedUri: Uri? = null,
     val metadata: VideoMetadata? = null,
-    val outputResolution: Pair<Int, Int>? = null,
-    val originalPreview: Bitmap? = null,
-    val enhancedPreview: Bitmap? = null,
+    val activePreset: EnhancePreset = EnhancePreset.Natural,
+    val params: EnhanceParams = EnhanceParams.fromPreset(EnhancePreset.Natural),
+    val beforePreview: Bitmap? = null,
+    val afterPreview: Bitmap? = null,
     val isGeneratingPreview: Boolean = false,
-    val activePreset: EnhancePreset? = EnhancePreset.NATURAL,
-    val params: EnhanceParams = EnhancePreset.NATURAL.params,
-    val renderStatus: RenderStatus = RenderStatus.Idle,
-    val exportHistory: List<ExportHistoryItem> = emptyList(),
-    val telemetry: HardwareTelemetry = HardwareTelemetry()
+    val renderStatus: RenderStatus = RenderStatus.Idle
 )
 
 class EnhanceViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val engine = VideoEnhancerEngine(application.applicationContext)
-    private val _uiState = MutableStateFlow(EnhanceUiState())
-    val uiState: StateFlow<EnhanceUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(EditorUiState())
+    val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     private var previewJob: Job? = null
 
     init {
         viewModelScope.launch {
-            EnhanceForegroundService.renderStatus.collect { status ->
-                _uiState.update {
-                    it.copy(
-                        renderStatus = status,
-                        telemetry = readHardwareTelemetry()
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
-            EnhanceForegroundService.exportHistory.collect { history ->
-                _uiState.update { it.copy(exportHistory = history) }
+            RenderRepository.status.collect { status ->
+                _uiState.update { it.copy(renderStatus = status) }
             }
         }
     }
 
     fun onVideoSelected(uri: Uri, onReady: () -> Unit) {
-        EnhanceForegroundService.resetStatus()
         viewModelScope.launch {
-            val meta = withContext(Dispatchers.IO) { engine.extractMetadata(uri) }
-            val sampleFrame = withContext(Dispatchers.IO) { engine.extractSampleFrame(uri) }
-            val currentParams = _uiState.value.params
-            val outRes = engine.computeOutputResolution(meta, currentParams.upscale1080p)
-
+            val meta = extractMetadata(uri)
+            val baseFrame = extractBaseFrame(uri, meta)
             _uiState.update {
                 it.copy(
                     selectedUri = uri,
                     metadata = meta,
-                    outputResolution = outRes,
-                    originalPreview = sampleFrame,
-                    enhancedPreview = sampleFrame,
-                    renderStatus = RenderStatus.Idle,
-                    telemetry = readHardwareTelemetry()
+                    beforePreview = baseFrame,
+                    afterPreview = baseFrame,
+                    activePreset = EnhancePreset.Natural,
+                    params = EnhanceParams.fromPreset(EnhancePreset.Natural)
                 )
             }
-            refreshPreview()
             onReady()
+            refreshGpuPreview()
         }
     }
 
     fun applyPreset(preset: EnhancePreset) {
-        val meta = _uiState.value.metadata
-        val outRes = meta?.let { engine.computeOutputResolution(it, preset.params.upscale1080p) }
+        val newParams = EnhanceParams.fromPreset(preset)
         _uiState.update {
-            it.copy(
-                activePreset = preset,
-                params = preset.params,
-                outputResolution = outRes ?: it.outputResolution
-            )
+            it.copy(activePreset = preset, params = newParams)
         }
-        refreshPreview()
+        refreshGpuPreview()
     }
 
     fun updateParams(newParams: EnhanceParams) {
-        val meta = _uiState.value.metadata
-        val outRes = meta?.let { engine.computeOutputResolution(it, newParams.upscale1080p) }
         _uiState.update {
-            it.copy(
-                activePreset = null,
-                params = newParams,
-                outputResolution = outRes ?: it.outputResolution
-            )
+            it.copy(params = newParams)
         }
-        refreshPreview()
+        refreshGpuPreview()
     }
 
-    private fun refreshPreview() {
-        val source = _uiState.value.originalPreview ?: return
-        val params = _uiState.value.params
+    private fun refreshGpuPreview() {
+        val uri = _uiState.value.selectedUri ?: return
+        val meta = _uiState.value.metadata ?: return
+        val currentParams = _uiState.value.params
+
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
-            delay(35L)
+            delay(90)
             _uiState.update { it.copy(isGeneratingPreview = true) }
             val rendered = withContext(Dispatchers.Default) {
-                EglRenderHelper.renderBitmapPreview(source, params)
+                renderSingleFrameWithGpu(uri, meta, currentParams)
             }
-            _uiState.update {
-                it.copy(
-                    enhancedPreview = rendered,
-                    isGeneratingPreview = false
-                )
+            if (rendered != null) {
+                _uiState.update {
+                    it.copy(afterPreview = rendered, isGeneratingPreview = false)
+                }
+            } else {
+                _uiState.update { it.copy(isGeneratingPreview = false) }
             }
         }
     }
 
     fun startExport() {
-        val uri = _uiState.value.selectedUri ?: return
-        val params = _uiState.value.params
-        val outRes = _uiState.value.outputResolution
-        val resLabel = if (outRes != null) "${outRes.first} × ${outRes.second}" else "1080p HD"
-        EnhanceForegroundService.start(getApplication(), uri, resLabel, params)
+        val state = _uiState.value
+        val uri = state.selectedUri ?: return
+        val meta = state.metadata ?: return
+
+        val context = getApplication<Application>()
+        val intent = Intent(context, EnhanceForegroundService::class.java).apply {
+            action = EnhanceForegroundService.ACTION_START
+            putExtra(EnhanceForegroundService.EXTRA_VIDEO_URI, uri)
+            putExtra(EnhanceForegroundService.EXTRA_SHARPNESS, state.params.sharpness)
+            putExtra(EnhanceForegroundService.EXTRA_DENOISE, state.params.denoise)
+            putExtra(EnhanceForegroundService.EXTRA_CLARITY, state.params.clarity)
+            putExtra(EnhanceForegroundService.EXTRA_UPSCALE_1080P, state.params.upscaleTo1080p)
+            putExtra(EnhanceForegroundService.EXTRA_DISPLAY_NAME, meta.displayName)
+        }
+        ContextCompat.startForegroundService(context, intent)
     }
 
     fun cancelExport() {
-        EnhanceForegroundService.cancel(getApplication())
+        val context = getApplication<Application>()
+        val intent = Intent(context, EnhanceForegroundService::class.java).apply {
+            action = EnhanceForegroundService.ACTION_CANCEL
+        }
+        context.startService(intent)
     }
 
     fun dismissRenderStatus() {
-        EnhanceForegroundService.resetStatus()
+        RenderRepository.reset()
     }
 
-    private fun readHardwareTelemetry(): HardwareTelemetry {
-        val ctx = getApplication<Application>()
-        val batteryIntent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val rawTemp = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 365) ?: 365
-        val tempC = (rawTemp / 10f).coerceIn(20f, 65f)
+    private suspend fun extractMetadata(uri: Uri): VideoMetadata = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        var displayName = "video_input.mp4"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0 && cursor.moveToFirst()) {
+                displayName = cursor.getString(nameIdx) ?: displayName
+            }
+        }
 
-        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val memInfo = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(memInfo)
-        val totalGb = memInfo.totalMem / (1024f * 1024f * 1024f)
-        val usedGb = (memInfo.totalMem - memInfo.availMem) / (1024f * 1024f * 1024f)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            VideoMetadata(
+                uri = uri,
+                displayName = displayName,
+                width = width,
+                height = height,
+                durationMs = durationMs,
+                rotation = rotation
+            )
+        } finally {
+            retriever.release()
+        }
+    }
 
-        return HardwareTelemetry(
-            temperatureCelsius = String.format(Locale.US, "%.1f", tempC).toFloat(),
-            usedRamGb = String.format(Locale.US, "%.1f", usedGb).toFloat(),
-            totalRamGb = String.format(Locale.US, "%.1f", totalGb).toFloat()
-        )
+    private suspend fun extractBaseFrame(uri: Uri, meta: VideoMetadata): Bitmap? = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val targetUs = if (meta.durationMs > 2000L) 1_000_000L else (meta.durationMs * 500L)
+            val raw = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+                ?: return@withContext null
+
+            val maxDim = 720f
+            val scale = minOf(1f, maxDim / maxOf(raw.width, raw.height))
+            if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * scale).toInt().coerceAtLeast(2),
+                    (raw.height * scale).toInt().coerceAtLeast(2),
+                    true
+                )
+            } else {
+                raw
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun renderSingleFrameWithGpu(
+        uri: Uri,
+        meta: VideoMetadata,
+        params: EnhanceParams
+    ): Bitmap? {
+        val context = getApplication<Application>()
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var eglHelper: EglRenderHelper? = null
+
+        return try {
+            extractor.setDataSource(context, uri, null)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return null
+
+            extractor.selectTrack(trackIndex)
+            val targetUs = if (meta.durationMs > 2000L) 1_000_000L else (meta.durationMs * 500L)
+            extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            val rawW = format.getInteger(MediaFormat.KEY_WIDTH)
+            val rawH = format.getInteger(MediaFormat.KEY_HEIGHT)
+            val scale = minOf(1f, 720f / maxOf(rawW, rawH))
+            val pW = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(64)
+            val pH = ((rawH * scale).toInt() / 2 * 2).coerceAtLeast(64)
+
+            eglHelper = EglRenderHelper(pW, pH, encoderInputSurface = null)
+            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            decoder = MediaCodec.createDecoderByType(mime).apply {
+                configure(format, eglHelper.decoderSurface, null, 0)
+                start()
+            }
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var renderedBitmap: Bitmap? = null
+            var inputDone = false
+            var attempts = 0
+
+            while (renderedBitmap == null && attempts < 80) {
+                attempts++
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = extractor.readSampleData(inBuf, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                if (outIdx >= 0) {
+                    val doRender = bufferInfo.size > 0
+                    decoder.releaseOutputBuffer(outIdx, doRender)
+                    if (doRender) {
+                        eglHelper.makeCurrent()
+                        eglHelper.updateTexImage()
+                        eglHelper.drawFrame(params)
+                        // flipVertical = true untuk mengoreksi koordinat OpenGL (bottom-up) ke Android Bitmap (top-down)
+                        val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
+                        renderedBitmap = if (meta.rotation != 0) {
+                            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
+                            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+                        } else {
+                            bmp
+                        }
+                    }
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+            }
+            renderedBitmap
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { decoder?.stop(); decoder?.release() }
+            runCatching { eglHelper?.release() }
+            runCatching { extractor.release() }
+        }
     }
 }
