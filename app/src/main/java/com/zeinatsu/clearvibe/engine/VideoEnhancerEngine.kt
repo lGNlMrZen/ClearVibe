@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Build
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.max
@@ -113,6 +114,13 @@ class VideoEnhancerEngine(
             encoder.start()
 
             eglHelper = EglRenderHelper(outWidth, outHeight, encoderSurface)
+
+            // Rotasi sudah dibaca di atas dan akan diterapkan lewat muxer.setOrientationHint().
+            // Nolkan di decoder supaya transform matrix SurfaceTexture tidak ikut memutar
+            // frame (kalau tidak, rotasi terjadi dua kali di sebagian perangkat).
+            if (Build.VERSION.SDK_INT >= 23) {
+                vFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
+            }
 
             decoder = MediaCodec.createDecoderByType(mime).apply {
                 configure(vFormat, eglHelper.decoderSurface, null, 0)
