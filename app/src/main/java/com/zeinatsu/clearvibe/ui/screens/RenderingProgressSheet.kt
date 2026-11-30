@@ -124,7 +124,7 @@ fun RenderingProgressBottomSheet(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = state.metadata?.displayName ?: "Video",
+                        text = status.fileName.ifBlank { state.metadata?.displayName ?: "Video" },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -150,7 +150,6 @@ fun RenderingProgressBottomSheet(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Custom Smooth Animated Progress Bar with Shimmer
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -197,7 +196,7 @@ fun RenderingProgressBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${status.framesProcessed} frame",
+                                    text = "${status.currentFrame} frame",
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -283,7 +282,7 @@ fun RenderingProgressBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Video tersimpan ke Galeri:\n${status.outputLabel}",
+                        text = "Video tersimpan ke Galeri:\n${status.fileName}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -296,7 +295,7 @@ fun RenderingProgressBottomSheet(
                     }
                 }
 
-                is RenderStatus.Error -> {
+                is RenderStatus.Failed -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.ErrorOutline,
@@ -313,7 +312,7 @@ fun RenderingProgressBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = status.message,
+                        text = status.reason,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
