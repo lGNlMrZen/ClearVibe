@@ -33,8 +33,8 @@ import kotlinx.coroutines.withContext
 data class EditorUiState(
     val selectedUri: Uri? = null,
     val metadata: VideoMetadata? = null,
-    val activePreset: EnhancePreset = EnhancePreset.Natural,
-    val params: EnhanceParams = EnhanceParams.fromPreset(EnhancePreset.Natural),
+    val activePreset: EnhancePreset = EnhancePreset.NATURAL,
+    val params: EnhanceParams = EnhanceParams.fromPreset(EnhancePreset.NATURAL),
     val beforePreview: Bitmap? = null,
     val afterPreview: Bitmap? = null,
     val isGeneratingPreview: Boolean = false,
@@ -49,7 +49,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            RenderRepository.status.collect { status ->
+            RenderRepository.status.collect { status: RenderStatus ->
                 _uiState.update { it.copy(renderStatus = status) }
             }
         }
@@ -65,8 +65,8 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                     metadata = meta,
                     beforePreview = baseFrame,
                     afterPreview = baseFrame,
-                    activePreset = EnhancePreset.Natural,
-                    params = EnhanceParams.fromPreset(EnhancePreset.Natural)
+                    activePreset = EnhancePreset.NATURAL,
+                    params = EnhanceParams.fromPreset(EnhancePreset.NATURAL)
                 )
             }
             onReady()
@@ -119,12 +119,12 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val context = getApplication<Application>()
         val intent = Intent(context, EnhanceForegroundService::class.java).apply {
             action = EnhanceForegroundService.ACTION_START
-            putExtra(EnhanceForegroundService.EXTRA_VIDEO_URI, uri)
+            putExtra(EnhanceForegroundService.EXTRA_INPUT_URI, uri.toString())
             putExtra(EnhanceForegroundService.EXTRA_SHARPNESS, state.params.sharpness)
             putExtra(EnhanceForegroundService.EXTRA_DENOISE, state.params.denoise)
             putExtra(EnhanceForegroundService.EXTRA_CLARITY, state.params.clarity)
-            putExtra(EnhanceForegroundService.EXTRA_UPSCALE_1080P, state.params.upscaleTo1080p)
-            putExtra(EnhanceForegroundService.EXTRA_DISPLAY_NAME, meta.displayName)
+            putExtra(EnhanceForegroundService.EXTRA_UPSCALE_1080P, state.params.upscale1080p)
+            putExtra(EnhanceForegroundService.EXTRA_FILE_NAME, meta.displayName)
         }
         ContextCompat.startForegroundService(context, intent)
     }
@@ -138,7 +138,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissRenderStatus() {
-        RenderRepository.reset()
+        RenderRepository.clearStatus()
     }
 
     private suspend fun extractMetadata(uri: Uri): VideoMetadata = withContext(Dispatchers.IO) {
@@ -272,7 +272,6 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.makeCurrent()
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
-                        // flipVertical = true untuk mengoreksi koordinat OpenGL (bottom-up) ke Android Bitmap (top-down)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
                         renderedBitmap = if (meta.rotation != 0) {
                             val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
