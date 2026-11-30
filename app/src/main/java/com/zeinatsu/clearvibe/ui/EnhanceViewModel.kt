@@ -210,12 +210,12 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val curPortrait = current.height > current.width
         val curLandscape = current.width > current.height
 
-        if ((refPortrait && curLandscape) || (refLandscape && curPortrait)) {
-            val angle = when (meta.rotation) {
-                90 -> 90f
-                270 -> 270f
-                else -> 90f
-            }
+        if (refPortrait && curLandscape) {
+            val angle = if (meta.rotation == 270) 270f else 90f
+            val matrix = Matrix().apply { postRotate(angle) }
+            current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+        } else if (refLandscape && curPortrait) {
+            val angle = if (meta.rotation == 90) 270f else 90f
             val matrix = Matrix().apply { postRotate(angle) }
             current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
         }
