@@ -90,13 +90,14 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val uri = _uiState.value.selectedUri ?: return
         val meta = _uiState.value.metadata ?: return
         val currentParams = _uiState.value.params
+        val referenceBitmap = _uiState.value.beforePreview
 
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
             delay(90)
             _uiState.update { it.copy(isGeneratingPreview = true) }
             val rendered = withContext(Dispatchers.Default) {
-                renderSingleFrameWithGpu(uri, meta, currentParams)
+                renderSingleFrameWithGpu(uri, meta, currentParams, referenceBitmap)
             }
             if (rendered != null) {
                 _uiState.update {
@@ -112,7 +113,11 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val uri = state.selectedUri ?: return
         val meta = state.metadata ?: return
-        val resLabel = if (state.params.upscale1080p) "1080p HD" else "${minOf(meta.displayWidth, meta.displayHeight)}p Asli"
+        val resLabel = if (state.params.upscale1080p) {
+            "1080p HD"
+        } else {
+            "${minOf(meta.displayWidth, meta.displayHeight)}p Asli"
+        }
 
         EnhanceForegroundService.start(
             context = getApplication(),
@@ -193,13 +198,25 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun alignBitmapToDisplay(bitmap: Bitmap, meta: VideoMetadata): Bitmap {
-        var current = bitmap
-        // Jika dimensi hasil render masih terbalik (misal width > height untuk video display portrait)
-        val expectsPortrait = meta.displayHeight > meta.displayWidth
-        val isLandscapeBitmap = current.width > current.height
-        if (expectsPortrait && isLandscapeBitmap && meta.rotation != 0) {
-            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
+    private fun matchOrientation(
+        rendered: Bitmap,
+        reference: Bitmap?,
+        meta: VideoMetadata
+    ): Bitmap {
+        var current = rendered
+        val refPortrait = reference?.let { it.height > it.width } ?: (meta.displayHeight > meta.displayWidth)
+        val refLandscape = reference?.let { it.width > it.height } ?: (meta.displayWidth > meta.displayHeight)
+
+        val curPortrait = current.height > current.width
+        val curLandscape = current.width > current.height
+
+        if ((refPortrait && curLandscape) || (refLandscape && curPortrait)) {
+            val angle = when (meta.rotation) {
+                90 -> 90f
+                270 -> 270f
+                else -> 90f
+            }
+            val matrix = Matrix().apply { postRotate(angle) }
             current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
         }
         return current
@@ -208,7 +225,8 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
     private fun renderSingleFrameWithGpu(
         uri: Uri,
         meta: VideoMetadata,
-        params: EnhanceParams
+        params: EnhanceParams,
+        referenceBitmap: Bitmap?
     ): Bitmap? {
         val context = getApplication<Application>()
         val extractor = MediaExtractor()
@@ -278,7 +296,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = alignBitmapToDisplay(bmp, meta)
+                        renderedBitmap = matchOrientation(bmp, referenceBitmap, meta)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
