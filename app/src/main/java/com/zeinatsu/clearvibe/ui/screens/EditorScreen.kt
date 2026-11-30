@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material3.Button
@@ -97,14 +99,16 @@ fun EditorScreen(
                             maxLines = 1
                         )
                         if (meta != null) {
-                            val targetRes = if (params.upscale1080p) {
-                                val outH = maxOf(meta.displayHeight, (maxOf(meta.displayWidth, meta.displayHeight) * 0.5625f).toInt())
-                                "→ ${outH}p"
+                            val srcH = meta.displayHeight
+                            val targetH = if (params.upscale1080p) {
+                                val longEdge = maxOf(meta.displayWidth, meta.displayHeight)
+                                val aspectH = (longEdge * 0.5625f).toInt()
+                                maxOf(srcH, aspectH)
                             } else {
-                                "• Resolusi Asli"
+                                srcH
                             }
                             Text(
-                                text = "${meta.displayHeight}p $targetRes • ${formatDuration(meta.durationMs)}",
+                                text = "${srcH}p → ${targetH}p • ${formatDuration(meta.durationMs)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -156,10 +160,22 @@ fun EditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(EnhancePreset.entries) { preset ->
+                    val isSelected = state.activePreset == preset
                     FilterChip(
-                        selected = state.activePreset == preset,
+                        selected = isSelected,
                         onClick = { onSelectPreset(preset) },
-                        label = { Text(preset.label) }
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        label = { Text(preset.label, maxLines = 1) }
                     )
                 }
             }
@@ -176,6 +192,7 @@ fun EditorScreen(
                     ParameterSliderRow(
                         label = "Ketajaman (Sharpness)",
                         value = params.sharpness,
+                        valueRange = 0f..1.5f,
                         onValueChange = { onUpdateParams(params.copy(sharpness = it)) }
                     )
 
@@ -184,6 +201,7 @@ fun EditorScreen(
                     ParameterSliderRow(
                         label = "Reduksi Noise (Denoise)",
                         value = params.denoise,
+                        valueRange = 0f..1f,
                         onValueChange = { onUpdateParams(params.copy(denoise = it)) }
                     )
 
@@ -192,6 +210,7 @@ fun EditorScreen(
                     ParameterSliderRow(
                         label = "Kejernihan (Clarity)",
                         value = params.clarity,
+                        valueRange = 0f..1f,
                         onValueChange = { onUpdateParams(params.copy(clarity = it)) }
                     )
                 }
@@ -214,12 +233,12 @@ fun EditorScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Upscale ke 1080p HD",
+                            text = "Tingkatkan ke 1080p HD",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Tingkatkan resolusi video rendah ke Full HD menggunakan GPU",
+                            text = "Upscale resolusi rendah ke Full HD via hardware encoder",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -230,6 +249,28 @@ fun EditorScreen(
                         onCheckedChange = { onUpdateParams(params.copy(upscale1080p = it)) }
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Button(
+                onClick = onStartRender,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Terapkan & Simpan Video",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -388,8 +429,12 @@ private fun BeforeAfterSplitPreview(
 private fun ParameterSliderRow(
     label: String,
     value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit
 ) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val percent = (((value - valueRange.start) / span) * 100f).toInt().coerceIn(0, 100)
+
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -401,16 +446,16 @@ private fun ParameterSliderRow(
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = "${(value * 100).toInt()}%",
+                text = "$percent%",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
             )
         }
         Slider(
-            value = value,
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
-            valueRange = 0f..1f
+            valueRange = valueRange
         )
     }
 }
