@@ -1,7 +1,6 @@
 package com.zeinatsu.clearvibe.ui
 
 import android.app.Application
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.media.MediaCodec
@@ -10,7 +9,6 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeinatsu.clearvibe.engine.EglRenderHelper
@@ -18,7 +16,6 @@ import com.zeinatsu.clearvibe.engine.EnhanceParams
 import com.zeinatsu.clearvibe.engine.EnhancePreset
 import com.zeinatsu.clearvibe.engine.VideoMetadata
 import com.zeinatsu.clearvibe.service.EnhanceForegroundService
-import com.zeinatsu.clearvibe.service.RenderRepository
 import com.zeinatsu.clearvibe.service.RenderStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,7 +31,7 @@ data class EditorUiState(
     val selectedUri: Uri? = null,
     val metadata: VideoMetadata? = null,
     val activePreset: EnhancePreset = EnhancePreset.NATURAL,
-    val params: EnhanceParams = EnhanceParams.fromPreset(EnhancePreset.NATURAL),
+    val params: EnhanceParams = EnhancePreset.NATURAL.params,
     val beforePreview: Bitmap? = null,
     val afterPreview: Bitmap? = null,
     val isGeneratingPreview: Boolean = false,
@@ -49,7 +46,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            RenderRepository.status.collect { status: RenderStatus ->
+            EnhanceForegroundService.renderStatus.collect { status ->
                 _uiState.update { it.copy(renderStatus = status) }
             }
         }
@@ -59,14 +56,15 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val meta = extractMetadata(uri)
             val baseFrame = extractBaseFrame(uri, meta)
+            val defaultPreset = EnhancePreset.NATURAL
             _uiState.update {
                 it.copy(
                     selectedUri = uri,
                     metadata = meta,
                     beforePreview = baseFrame,
                     afterPreview = baseFrame,
-                    activePreset = EnhancePreset.NATURAL,
-                    params = EnhanceParams.fromPreset(EnhancePreset.NATURAL)
+                    activePreset = defaultPreset,
+                    params = defaultPreset.params
                 )
             }
             onReady()
@@ -75,9 +73,8 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun applyPreset(preset: EnhancePreset) {
-        val newParams = EnhanceParams.fromPreset(preset)
         _uiState.update {
-            it.copy(activePreset = preset, params = newParams)
+            it.copy(activePreset = preset, params = preset.params)
         }
         refreshGpuPreview()
     }
@@ -115,30 +112,22 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val uri = state.selectedUri ?: return
         val meta = state.metadata ?: return
+        val resLabel = if (state.params.upscale1080p) "1080p HD" else "${meta.displayHeight}p Asli"
 
-        val context = getApplication<Application>()
-        val intent = Intent(context, EnhanceForegroundService::class.java).apply {
-            action = EnhanceForegroundService.ACTION_START
-            putExtra(EnhanceForegroundService.EXTRA_INPUT_URI, uri.toString())
-            putExtra(EnhanceForegroundService.EXTRA_SHARPNESS, state.params.sharpness)
-            putExtra(EnhanceForegroundService.EXTRA_DENOISE, state.params.denoise)
-            putExtra(EnhanceForegroundService.EXTRA_CLARITY, state.params.clarity)
-            putExtra(EnhanceForegroundService.EXTRA_UPSCALE_1080P, state.params.upscale1080p)
-            putExtra(EnhanceForegroundService.EXTRA_FILE_NAME, meta.displayName)
-        }
-        ContextCompat.startForegroundService(context, intent)
+        EnhanceForegroundService.start(
+            context = getApplication(),
+            inputUri = uri,
+            resolutionLabel = resLabel,
+            params = state.params
+        )
     }
 
     fun cancelExport() {
-        val context = getApplication<Application>()
-        val intent = Intent(context, EnhanceForegroundService::class.java).apply {
-            action = EnhanceForegroundService.ACTION_CANCEL
-        }
-        context.startService(intent)
+        EnhanceForegroundService.cancel(getApplication())
     }
 
     fun dismissRenderStatus() {
-        RenderRepository.clearStatus()
+        EnhanceForegroundService.resetStatus()
     }
 
     private suspend fun extractMetadata(uri: Uri): VideoMetadata = withContext(Dispatchers.IO) {
@@ -156,15 +145,19 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             retriever.setDataSource(context, uri)
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 4_000_000
+            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toIntOrNull()
+                ?.coerceIn(15, 60) ?: 30
             VideoMetadata(
-                uri = uri,
                 displayName = displayName,
                 width = width,
                 height = height,
+                rotation = rotation,
                 durationMs = durationMs,
-                rotation = rotation
+                bitrate = bitrate,
+                fps = fps
             )
         } finally {
             retriever.release()
