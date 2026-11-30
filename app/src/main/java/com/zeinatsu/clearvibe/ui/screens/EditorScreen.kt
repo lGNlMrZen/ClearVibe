@@ -2,14 +2,18 @@ package com.zeinatsu.clearvibe.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -19,7 +23,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,7 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Publish
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,10 +74,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.zeinatsu.clearvibe.engine.EnhanceParams
 import com.zeinatsu.clearvibe.engine.EnhancePreset
 import com.zeinatsu.clearvibe.ui.EditorUiState
+import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,6 +92,13 @@ fun EditorScreen(
 ) {
     val meta = state.metadata
     val params = state.params
+    val isManual = state.activePreset == EnhancePreset.MANUAL
+
+    val previewHeight by animateDpAsState(
+        targetValue = if (isManual) 320.dp else 430.dp,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "preview_height_anim"
+    )
 
     Scaffold(
         topBar = {
@@ -99,16 +111,10 @@ fun EditorScreen(
                             maxLines = 1
                         )
                         if (meta != null) {
-                            val srcH = meta.displayHeight
-                            val targetH = if (params.upscale1080p) {
-                                val longEdge = maxOf(meta.displayWidth, meta.displayHeight)
-                                val aspectH = (longEdge * 0.5625f).toInt()
-                                maxOf(srcH, aspectH)
-                            } else {
-                                srcH
-                            }
+                            val srcShort = min(meta.displayWidth, meta.displayHeight)
+                            val targetShort = if (params.upscale1080p) maxOf(srcShort, 1080) else srcShort
                             Text(
-                                text = "${srcH}p → ${targetH}p • ${formatDuration(meta.durationMs)}",
+                                text = "${srcShort}p → ${targetShort}p • ${formatDuration(meta.durationMs)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -118,17 +124,6 @@ fun EditorScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                    }
-                },
-                actions = {
-                    Button(
-                        onClick = onStartRender,
-                        modifier = Modifier.padding(end = 12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Default.Publish, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ekspor")
                     }
                 }
             )
@@ -144,7 +139,8 @@ fun EditorScreen(
             BeforeAfterSplitPreview(
                 beforeBitmap = state.beforePreview,
                 afterBitmap = state.afterPreview,
-                isUpdating = state.isGeneratingPreview
+                isUpdating = state.isGeneratingPreview,
+                previewHeight = previewHeight
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -164,59 +160,76 @@ fun EditorScreen(
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelectPreset(preset) },
-                        leadingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        leadingIcon = when {
+                            isSelected -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
-                        } else {
-                            null
+                            preset == EnhancePreset.MANUAL -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            else -> null
                         },
                         label = { Text(preset.label, maxLines = 1) }
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                ),
-                shape = RoundedCornerShape(20.dp)
+            AnimatedVisibility(
+                visible = isManual,
+                enter = expandVertically(animationSpec = tween(260)) + fadeIn(tween(220)),
+                exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(tween(180))
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    ParameterSliderRow(
-                        label = "Ketajaman (Sharpness)",
-                        value = params.sharpness,
-                        valueRange = 0f..1.5f,
-                        onValueChange = { onUpdateParams(params.copy(sharpness = it)) }
-                    )
+                Column {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        ),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            ParameterSliderRow(
+                                label = "Ketajaman (Sharpness)",
+                                value = params.sharpness,
+                                valueRange = 0f..1.5f,
+                                onValueChange = { onUpdateParams(params.copy(sharpness = it)) }
+                            )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                    ParameterSliderRow(
-                        label = "Reduksi Noise (Denoise)",
-                        value = params.denoise,
-                        valueRange = 0f..1f,
-                        onValueChange = { onUpdateParams(params.copy(denoise = it)) }
-                    )
+                            ParameterSliderRow(
+                                label = "Reduksi Noise (Denoise)",
+                                value = params.denoise,
+                                valueRange = 0f..1f,
+                                onValueChange = { onUpdateParams(params.copy(denoise = it)) }
+                            )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                    ParameterSliderRow(
-                        label = "Kejernihan (Clarity)",
-                        value = params.clarity,
-                        valueRange = 0f..1f,
-                        onValueChange = { onUpdateParams(params.copy(clarity = it)) }
-                    )
+                            ParameterSliderRow(
+                                label = "Kejernihan (Clarity)",
+                                value = params.clarity,
+                                valueRange = 0f..1f,
+                                onValueChange = { onUpdateParams(params.copy(clarity = it)) }
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Card(
                 colors = CardDefaults.cardColors(
@@ -282,7 +295,8 @@ fun EditorScreen(
 private fun BeforeAfterSplitPreview(
     beforeBitmap: Bitmap?,
     afterBitmap: Bitmap?,
-    isUpdating: Boolean
+    isUpdating: Boolean,
+    previewHeight: Dp
 ) {
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
 
@@ -300,7 +314,7 @@ private fun BeforeAfterSplitPreview(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(270.dp),
+            .height(previewHeight),
         shape = RoundedCornerShape(24.dp),
         color = Color(0xFF101318),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
