@@ -68,34 +68,26 @@ class VideoEnhancerEngine(
                 1_000_000L
             }
 
-            val (targetDispW, targetDispH) = if (params.upscale1080p) {
-                val targetShortSide = 1080
-                val currentShortSide = min(dispW, dispH)
-                if (currentShortSide < targetShortSide) {
-                    val scale = targetShortSide.toFloat() / currentShortSide.toFloat()
-                    val w = ((dispW * scale).toInt() / 2) * 2
-                    val h = ((dispH * scale).toInt() / 2) * 2
-                    max(w, 64) to max(h, 64)
-                } else {
-                    ((dispW / 2) * 2).coerceAtLeast(64) to ((dispH / 2) * 2).coerceAtLeast(64)
-                }
-            } else {
-                ((dispW / 2) * 2).coerceAtLeast(64) to ((dispH / 2) * 2).coerceAtLeast(64)
-            }
+            val (targetDispW, targetDispH) = computeSocialMediaResolution(
+                dispW = dispW,
+                dispH = dispH,
+                upscale1080p = params.upscale1080p
+            )
 
             val outWidth = if (isRotated90Or270) targetDispH else targetDispW
             val outHeight = if (isRotated90Or270) targetDispW else targetDispH
 
             val frameRate = if (vFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                vFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
+                vFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(24, 60)
             } else {
                 30
             }
             val totalFramesEstimate = ((durationUs / 1_000_000.0) * frameRate).toInt().coerceAtLeast(1)
-            val bitrate = if (params.upscale1080p) {
-                (outWidth * outHeight * frameRate * 0.16f).toInt().coerceIn(6_000_000, 22_000_000)
+            val pixelCount = outWidth.toLong() * outHeight.toLong()
+            val bitrate = if (params.upscale1080p || pixelCount >= 1_000_000L) {
+                (pixelCount * frameRate * 0.20f).toInt().coerceIn(8_000_000, 16_000_000)
             } else {
-                (outWidth * outHeight * frameRate * 0.14f).toInt().coerceIn(2_500_000, 18_000_000)
+                (pixelCount * frameRate * 0.18f).toInt().coerceIn(4_500_000, 10_000_000)
             }
 
             val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
@@ -103,6 +95,15 @@ class VideoEnhancerEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (vFormat.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, vFormat.getInteger(MediaFormat.KEY_COLOR_STANDARD))
+                }
+                if (vFormat.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, vFormat.getInteger(MediaFormat.KEY_COLOR_TRANSFER))
+                }
+                if (vFormat.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, vFormat.getInteger(MediaFormat.KEY_COLOR_RANGE))
+                }
             }
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
@@ -241,6 +242,44 @@ class VideoEnhancerEngine(
         }
     }
 
+    private fun computeSocialMediaResolution(
+        dispW: Int,
+        dispH: Int,
+        upscale1080p: Boolean
+    ): Pair<Int, Int> {
+        if (!upscale1080p) {
+            return ((dispW / 2) * 2).coerceAtLeast(64) to ((dispH / 2) * 2).coerceAtLeast(64)
+        }
+
+        val isPortrait = dispH >= dispW
+        val targetShort = 1080f
+        val targetLong = 1920f
+
+        return if (isPortrait) {
+            val aspect = dispW.toFloat() / dispH.toFloat().coerceAtLeast(1f)
+            if (aspect in 0.50f..0.62f) {
+                1080 to 1920
+            } else {
+                val currentShort = min(dispW, dispH).toFloat().coerceAtLeast(1f)
+                val scale = max(1f, targetShort / currentShort)
+                val w = min(1080, (((dispW * scale).toInt()) / 2) * 2).coerceAtLeast(64)
+                val h = min(1920, (((dispH * scale).toInt()) / 2) * 2).coerceAtLeast(64)
+                w to h
+            }
+        } else {
+            val aspect = dispH.toFloat() / dispW.toFloat().coerceAtLeast(1f)
+            if (aspect in 0.50f..0.62f) {
+                1920 to 1080
+            } else {
+                val currentShort = min(dispW, dispH).toFloat().coerceAtLeast(1f)
+                val scale = max(1f, targetShort / currentShort)
+                val w = min(1920, (((dispW * scale).toInt()) / 2) * 2).coerceAtLeast(64)
+                val h = min(1080, (((dispH * scale).toInt()) / 2) * 2).coerceAtLeast(64)
+                w to h
+            }
+        }
+    }
+
     private fun isMp4CompatibleAudio(format: MediaFormat): Boolean {
         val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
         return mime == MediaFormat.MIMETYPE_AUDIO_AAC ||
@@ -268,15 +307,17 @@ class VideoEnhancerEngine(
             }
             val buffer = ByteBuffer.allocate(maxBufSize)
             val info = MediaCodec.BufferInfo()
+            var firstSampleTimeUs: Long? = null
 
             while (true) {
                 val size = audioExtractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                val sampleTime = audioExtractor.sampleTime
-                if (sampleTime >= 0L) {
+                val rawTime = audioExtractor.sampleTime
+                if (rawTime >= 0L) {
+                    val base = firstSampleTimeUs ?: rawTime.also { firstSampleTimeUs = it }
                     info.offset = 0
                     info.size = size
-                    info.presentationTimeUs = sampleTime
+                    info.presentationTimeUs = (rawTime - base).coerceAtLeast(0L)
                     info.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                         MediaCodec.BUFFER_FLAG_KEY_FRAME
                     } else {
