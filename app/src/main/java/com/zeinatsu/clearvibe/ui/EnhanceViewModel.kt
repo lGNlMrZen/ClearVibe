@@ -198,20 +198,34 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun rotateBitmap(bitmap: Bitmap, degrees: Float): Bitmap {
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated != bitmap) bitmap.recycle()
+        return rotated
+    }
+
     private fun alignToReference(
         rendered: Bitmap,
-        reference: Bitmap?,
-        meta: VideoMetadata
+        reference: Bitmap?
     ): Bitmap {
         var current = rendered
-        if (meta.rotation == 90 || meta.rotation == 180 || meta.rotation == 270) {
-            val matrix = Matrix().apply { postRotate(meta.rotation.toFloat()) }
-            val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
-            if (rotated != current) current.recycle()
-            current = rotated
+        val ref = reference ?: return current
+
+        val refPortrait = ref.height > ref.width
+        val refLandscape = ref.width > ref.height
+
+        var guard = 0
+        while (guard < 3) {
+            val curPortrait = current.height > current.width
+            val curLandscape = current.width > current.height
+            if ((refPortrait && curPortrait) || (refLandscape && curLandscape) || (!refPortrait && !refLandscape)) {
+                break
+            }
+            current = rotateBitmap(current, 90f)
+            guard++
         }
 
-        val ref = reference ?: return current
         if (current.width != ref.width || current.height != ref.height) {
             val scaled = Bitmap.createScaledBitmap(
                 current,
@@ -299,7 +313,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(params)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = alignToReference(bmp, referenceBitmap, meta)
+                        renderedBitmap = alignToReference(bmp, referenceBitmap)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
