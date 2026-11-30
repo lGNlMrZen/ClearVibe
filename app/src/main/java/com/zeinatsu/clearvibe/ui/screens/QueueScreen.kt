@@ -36,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.zeinatsu.clearvibe.service.RenderRepository
+import com.zeinatsu.clearvibe.service.EnhanceForegroundService
 import com.zeinatsu.clearvibe.service.RenderStatus
 import com.zeinatsu.clearvibe.ui.EditorUiState
 
@@ -46,7 +46,7 @@ fun QueueScreen(
     onOpenProgressSheet: () -> Unit
 ) {
     val context = LocalContext.current
-    val history by RenderRepository.history.collectAsState()
+    val history by EnhanceForegroundService.exportHistory.collectAsState()
     val status = state.renderStatus
 
     LazyColumn(
@@ -70,6 +70,7 @@ fun QueueScreen(
         }
 
         if (status is RenderStatus.Running) {
+            val pct = status.progress.coerceIn(0, 100)
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -88,20 +89,21 @@ fun QueueScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Sedang Diproses: ${status.fileName}",
+                                text = state.metadata?.displayName ?: "Sedang Memproses Video",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "${(status.progress * 100).toInt()}%",
+                                text = "$pct%",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         LinearProgressIndicator(
-                            progress = { status.progress.coerceIn(0f, 1f) },
+                            progress = { pct / 100f },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -151,7 +153,7 @@ fun QueueScreen(
                 }
             }
         } else {
-            items(history, key = { it.id }) { item ->
+            items(history, key = { "${it.fileName}_${it.timestampMs}" }) { item ->
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
@@ -176,50 +178,48 @@ fun QueueScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "${item.resolution} • ${item.presetName}",
+                                    text = item.resolutionLabel,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        if (item.outputUri != null) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(item.outputUri, "video/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching { context.startActivity(viewIntent) }
+                                },
+                                modifier = Modifier.weight(1f)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(item.outputUri, "video/*")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching { context.startActivity(viewIntent) }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Putar")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "video/*"
-                                            putExtra(Intent.EXTRA_STREAM, item.outputUri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching {
-                                            context.startActivity(Intent.createChooser(shareIntent, "Bagikan Video"))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Bagikan")
-                                }
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Putar")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/*"
+                                        putExtra(Intent.EXTRA_STREAM, item.outputUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, "Bagikan Video"))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Bagikan")
                             }
                         }
                     }
