@@ -12,9 +12,13 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zeinatsu.clearvibe.engine.AiEnginePrefs
+import com.zeinatsu.clearvibe.engine.AiEngineType
 import com.zeinatsu.clearvibe.engine.EglRenderHelper
 import com.zeinatsu.clearvibe.engine.EnhanceParams
 import com.zeinatsu.clearvibe.engine.EnhancePreset
+import com.zeinatsu.clearvibe.engine.ModelDownloader
+import com.zeinatsu.clearvibe.engine.NcnnNativeBridge
 import com.zeinatsu.clearvibe.engine.VideoMetadata
 import com.zeinatsu.clearvibe.service.EnhanceForegroundService
 import com.zeinatsu.clearvibe.service.RenderStatus
@@ -87,6 +91,67 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         refreshGpuPreview()
     }
 
+    private fun resolveEngineParams(context: Application, base: EnhanceParams): EnhanceParams {
+        val engine = AiEnginePrefs.loadEngine(context)
+        return base.copy(
+            sharpness = (base.sharpness * engine.sharpnessBoost).coerceIn(0f, 1.5f),
+            denoise = (base.denoise * engine.denoiseBoost).coerceIn(0f, 1f),
+            clarity = (base.clarity * engine.clarityBoost).coerceIn(0f, 1f)
+        )
+    }
+
+    private fun tryApplyNcnnIfActive(context: Application, shaderBitmap: Bitmap): Bitmap {
+        val engine = AiEnginePrefs.loadEngine(context)
+        if (!engine.requiresModelDownload || !ModelDownloader.isModelInstalled(context, engine)) {
+            return shaderBitmap
+        }
+        if (!NcnnNativeBridge.isLibraryAvailable()) {
+            return shaderBitmap
+        }
+
+        val (paramFile, binFile) = ModelDownloader.getModelFiles(context, engine)
+        val useVulkan = AiEnginePrefs.hasVulkanSupport(context)
+        val initialized = NcnnNativeBridge.initModel(
+            paramPath = paramFile.absolutePath,
+            binPath = binFile.absolutePath,
+            useVulkan = useVulkan
+        )
+        if (!initialized) return shaderBitmap
+
+        // Batasi input ke maksimal 320px sisi terpanjang untuk preview agar tetap responsif di HP
+        val maxSide = 320f
+        val downScale = minOf(1f, maxSide / maxOf(shaderBitmap.width, shaderBitmap.height))
+        val smallInput = if (downScale < 1f) {
+            Bitmap.createScaledBitmap(
+                shaderBitmap,
+                (shaderBitmap.width * downScale).toInt().coerceAtLeast(16),
+                (shaderBitmap.height * downScale).toInt().coerceAtLeast(16),
+                true
+            )
+        } else {
+            shaderBitmap
+        }
+
+        val upscaled = NcnnNativeBridge.upscaleBitmap(smallInput, engine.scaleFactor)
+        if (smallInput !== shaderBitmap) {
+            smallInput.recycle()
+        }
+
+        return if (upscaled != null) {
+            val matched = Bitmap.createScaledBitmap(
+                upscaled,
+                shaderBitmap.width.coerceAtLeast(2),
+                shaderBitmap.height.coerceAtLeast(2),
+                true
+            )
+            if (matched !== upscaled) upscaled.recycle()
+            if (matched !== shaderBitmap) shaderBitmap.recycle()
+            matched
+        } else {
+            shaderBitmap
+        }
+    }
+
     private fun refreshGpuPreview() {
         val uri = _uiState.value.selectedUri ?: return
         val meta = _uiState.value.metadata ?: return
@@ -114,17 +179,25 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val uri = state.selectedUri ?: return
         val meta = state.metadata ?: return
-        val resLabel = if (state.params.upscale1080p) {
+        val context = getApplication<Application>()
+        val engine = AiEnginePrefs.loadEngine(context)
+        val effectiveParams = resolveEngineParams(context, state.params)
+        val baseRes = if (state.params.upscale1080p) {
             "1080p HD"
         } else {
             "${minOf(meta.displayWidth, meta.displayHeight)}p Asli"
         }
+        val resLabel = if (engine == AiEngineType.OPENGL_SHADER) {
+            baseRes
+        } else {
+            "$baseRes • ${engine.modelBaseName}"
+        }
 
         EnhanceForegroundService.start(
-            context = getApplication(),
+            context = context,
             inputUri = uri,
             resolutionLabel = resLabel,
-            params = state.params
+            params = effectiveParams
         )
     }
 
@@ -207,7 +280,6 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return rotated
     }
 
-    /** Apakah tampilan video seharusnya portrait (setelah rotasi metadata diterapkan). */
     private fun expectsPortrait(meta: VideoMetadata): Boolean {
         val swapped = meta.rotation == 90 || meta.rotation == 270
         val w = if (swapped) meta.height else meta.width
@@ -215,13 +287,6 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return h > w
     }
 
-    /**
-     * Satu aturan orientasi untuk frame "Sebelum" dan "Sesudah":
-     * kalau bentuk bitmap tidak cocok dengan orientasi tampilan yang seharusnya,
-     * putar sebesar meta.rotation.
-     *
-     * Jika hasil miring ke arah sebaliknya, ganti ke (360 - meta.rotation).
-     */
     private fun normalizeOrientation(bmp: Bitmap, meta: VideoMetadata): Bitmap {
         if (meta.rotation == 0) return bmp
         val isPortrait = bmp.height > bmp.width
@@ -260,6 +325,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         referenceBitmap: Bitmap?
     ): Bitmap? {
         val context = getApplication<Application>()
+        val effectiveParams = resolveEngineParams(context, params)
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var eglHelper: EglRenderHelper? = null
@@ -289,9 +355,6 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             val pW = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(64)
             val pH = ((rawH * scale).toInt() / 2 * 2).coerceAtLeast(64)
 
-            // Beberapa perangkat memasukkan rotasi video ke transform matrix SurfaceTexture,
-            // sebagian lagi tidak. Matikan supaya output GL selalu mentah (belum diputar),
-            // lalu rotasi diterapkan satu kali saja lewat normalizeOrientation().
             if (Build.VERSION.SDK_INT >= 23) {
                 format.setInteger(MediaFormat.KEY_ROTATION, 0)
             }
@@ -332,9 +395,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                     if (doRender) {
                         eglHelper.makeCurrent()
                         eglHelper.updateTexImage()
-                        eglHelper.drawFrame(params)
+                        eglHelper.drawFrame(effectiveParams)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        renderedBitmap = alignToReference(bmp, referenceBitmap, meta)
+                        val neuralBmp = tryApplyNcnnIfActive(context, bmp)
+                        renderedBitmap = alignToReference(neuralBmp, referenceBitmap, meta)
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
