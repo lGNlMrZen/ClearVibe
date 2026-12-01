@@ -162,19 +162,29 @@ class ShaderProgram(private val isExternalOes: Boolean) {
                     return dot(c, LUMA_WEIGHTS);
                 }
 
+                // Deteksi area warna kulit agar tekstur wajah tetap halus alami tanpa bintik kasar
+                float detectSkinMask(vec3 rgb) {
+                    float cb = -0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b + 0.5;
+                    float cr = 0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b + 0.5;
+                    float cbDist = smoothstep(0.30, 0.36, cb) * (1.0 - smoothstep(0.49, 0.55, cb));
+                    float crDist = smoothstep(0.51, 0.56, cr) * (1.0 - smoothstep(0.67, 0.73, cr));
+                    return clamp(cbDist * crDist, 0.0, 1.0);
+                }
+
                 void main() {
                     vec2 uv = vTexCoord;
                     vec3 center = texture2D(uTexture, uv).rgb;
                     float centerLuma = getLuma(center);
+                    float skinMask = detectSkinMask(center);
 
-                    float dnAmount = clamp(uDenoise, 0.0, 1.0);
+                    float dnAmount = clamp(uDenoise * (1.0 + 0.25 * skinMask), 0.0, 1.0);
                     float shAmount = clamp(uSharpness / 1.5, 0.0, 1.25);
                     float clAmount = clamp(uClarity, 0.0, 1.0);
 
-                    // 1. Edge-Preserving Bilateral Denoise
-                    float sigma = mix(0.035, 0.22, dnAmount);
+                    // 1. Edge-Preserving Bilateral Denoise (8-Neighbor)
+                    float sigma = mix(0.035, 0.24, dnAmount);
                     float invTwoSigmaSq = -0.5 / (sigma * sigma);
-                    float radiusScale = mix(1.0, 1.7, dnAmount);
+                    float radiusScale = mix(1.0, 1.75, dnAmount);
 
                     vec2 dx = vec2(uTexelSize.x * radiusScale, 0.0);
                     vec2 dy = vec2(0.0, uTexelSize.y * radiusScale);
@@ -226,28 +236,35 @@ class ShaderProgram(private val isExternalOes: Boolean) {
 
                     vec3 denoised = mix(center, accColor / max(accWeight, 0.0001), clamp(dnAmount * 1.15, 0.0, 1.0));
 
-                    // 2. Contrast Adaptive Sharpening (CAS)
+                    // 2. Multi-Scale Contrast Adaptive Sharpening (CAS) dengan Perlindungan Kulit
                     vec3 crossAvg = (cN + cS + cW + cE) * 0.25;
+                    vec3 diagAvg = (cNW + cNE + cSW + cSE) * 0.25;
+                    vec3 fullBlur = crossAvg * 0.65 + diagAvg * 0.35;
+
                     vec3 minNeigh = min(denoised, min(min(cN, cS), min(cW, cE)));
                     vec3 maxNeigh = max(denoised, max(max(cN, cS), max(cW, cE)));
 
                     vec3 localContrast = clamp(maxNeigh - minNeigh, 0.002, 1.0);
-                    vec3 haloGuard = clamp(1.1 - localContrast * 1.0, 0.25, 1.15);
+                    float edgeStrength = clamp(getLuma(localContrast) * 4.0, 0.0, 1.0);
+                    // Di area kulit datar (edge rendah), kurangi sharpening kasar; di mata/alis/tepi (edge tinggi), tetap tajam
+                    float skinSharpFactor = mix(1.0, mix(0.42, 1.05, edgeStrength), skinMask);
 
-                    vec3 detail = denoised - crossAvg;
-                    vec3 sharpened = denoised + detail * (shAmount * 2.15) * haloGuard;
-                    sharpened = clamp(sharpened, minNeigh - 0.04, maxNeigh + 0.04);
+                    vec3 haloGuard = clamp(1.12 - localContrast * 0.95, 0.28, 1.18);
+                    vec3 fineDetail = denoised - crossAvg;
+                    vec3 medDetail = denoised - fullBlur;
 
-                    // 3. Micro-Contrast Clarity & Vibrance
+                    vec3 sharpened = denoised + (fineDetail * 1.55 + medDetail * 0.75) * shAmount * haloGuard * skinSharpFactor;
+                    sharpened = clamp(sharpened, minNeigh - 0.045, maxNeigh + 0.045);
+
+                    // 3. Micro-Contrast Clarity & Natural Vibrance
                     float lum = getLuma(sharpened);
                     float midtoneWeight = 1.0 - clamp(abs(lum - 0.5) * 2.0, 0.0, 1.0);
-                    vec3 microDetail = sharpened - crossAvg;
-                    vec3 clarified = sharpened + microDetail * (clAmount * 1.1 * (0.45 + 0.55 * midtoneWeight));
+                    vec3 clarified = sharpened + medDetail * (clAmount * 1.15 * (0.45 + 0.55 * midtoneWeight));
 
                     float maxC = max(clarified.r, max(clarified.g, clarified.b));
                     float minC = min(clarified.r, min(clarified.g, clarified.b));
                     float sat = maxC - minC;
-                    float vibBoost = clAmount * 0.22 * (1.0 - clamp(sat, 0.0, 1.0));
+                    float vibBoost = clAmount * 0.20 * (1.0 - clamp(sat, 0.0, 1.0)) * (1.0 - 0.35 * skinMask);
                     float outLum = getLuma(clarified);
                     vec3 finalColor = mix(vec3(outLum), clarified, 1.0 + vibBoost);
 
