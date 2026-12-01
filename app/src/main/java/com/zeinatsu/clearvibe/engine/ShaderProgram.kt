@@ -70,7 +70,11 @@ class ShaderProgram(private val isExternalOes: Boolean) {
         GLES20.glBindTexture(target, textureId)
 
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
-        GLES20.glUniform2f(uTexelSizeLoc, 1.0f / width.coerceAtLeast(1), 1.0f / height.coerceAtLeast(1))
+        GLES20.glUniform2f(
+            uTexelSizeLoc,
+            1.0f / width.coerceAtLeast(1),
+            1.0f / height.coerceAtLeast(1)
+        )
         GLES20.glUniform1f(uSharpnessLoc, params.sharpness)
         GLES20.glUniform1f(uDenoiseLoc, params.denoise)
         GLES20.glUniform1f(uClarityLoc, params.clarity)
@@ -152,61 +156,101 @@ class ShaderProgram(private val isExternalOes: Boolean) {
                 uniform float uDenoise;
                 uniform float uClarity;
 
+                const vec3 LUMA_WEIGHTS = vec3(0.299, 0.587, 0.114);
+
                 float getLuma(vec3 c) {
-                    return dot(c, vec3(0.299, 0.587, 0.114));
+                    return dot(c, LUMA_WEIGHTS);
                 }
 
                 void main() {
-                    vec3 center = texture2D(uTexture, vTexCoord).rgb;
+                    vec2 uv = vTexCoord;
+                    vec3 center = texture2D(uTexture, uv).rgb;
                     float centerLuma = getLuma(center);
 
-                    // 1. Edge-Preserving 3x3 Bilateral Denoise
-                    vec3 sumColor = center * 1.5;
-                    float sumWeight = 1.5;
-                    float sigmaRange = mix(0.03, 0.26, clamp(uDenoise, 0.0, 1.0));
-                    float stepScale = mix(1.0, 1.8, clamp(uDenoise, 0.0, 1.0));
+                    float dnAmount = clamp(uDenoise, 0.0, 1.0);
+                    float shAmount = clamp(uSharpness / 1.5, 0.0, 1.2);
+                    float clAmount = clamp(uClarity, 0.0, 1.0);
 
-                    for (int x = -1; x <= 1; x++) {
-                        for (int y = -1; y <= 1; y++) {
-                            if (x == 0 && y == 0) continue;
-                            vec2 offset = vec2(float(x), float(y)) * uTexelSize * stepScale;
-                            vec3 sampleCol = texture2D(uTexture, vTexCoord + offset).rgb;
-                            float lumaDiff = abs(getLuma(sampleCol) - centerLuma);
-                            float rangeWeight = exp(-(lumaDiff * lumaDiff) / (2.0 * sigmaRange * sigmaRange));
-                            float spatialWeight = (x == 0 || y == 0) ? 1.0 : 0.75;
-                            float w = rangeWeight * spatialWeight;
-                            sumColor += sampleCol * w;
-                            sumWeight += w;
-                        }
-                    }
-                    vec3 denoised = mix(center, sumColor / sumWeight, clamp(uDenoise * 1.25, 0.0, 1.0));
+                    // 1. Fast Edge-Preserving Bilateral Denoise (5-tap cross + 4-tap diagonal)
+                    float sigma = mix(0.025, 0.16, dnAmount);
+                    float invTwoSigmaSq = -0.5 / (sigma * sigma);
+                    float radiusScale = mix(0.85, 1.45, dnAmount);
 
-                    // 2. Contrast Adaptive Sharpening (CAS)
-                    vec3 n = texture2D(uTexture, vTexCoord + vec2(0.0, -uTexelSize.y * 1.25)).rgb;
-                    vec3 s = texture2D(uTexture, vTexCoord + vec2(0.0,  uTexelSize.y * 1.25)).rgb;
-                    vec3 w = texture2D(uTexture, vTexCoord + vec2(-uTexelSize.x * 1.25, 0.0)).rgb;
-                    vec3 e = texture2D(uTexture, vTexCoord + vec2( uTexelSize.x * 1.25, 0.0)).rgb;
+                    vec2 dx = vec2(uTexelSize.x * radiusScale, 0.0);
+                    vec2 dy = vec2(0.0, uTexelSize.y * radiusScale);
 
-                    vec3 minRGB = min(denoised, min(min(n, s), min(w, e)));
-                    vec3 maxRGB = max(denoised, max(max(n, s), max(w, e)));
-                    vec3 contrast = clamp(maxRGB - minRGB, 0.001, 1.0);
-                    vec3 adaptiveWeight = clamp(1.15 - contrast * 1.1, 0.25, 1.15);
+                    vec3 cN = texture2D(uTexture, uv - dy).rgb;
+                    vec3 cS = texture2D(uTexture, uv + dy).rgb;
+                    vec3 cW = texture2D(uTexture, uv - dx).rgb;
+                    vec3 cE = texture2D(uTexture, uv + dx).rgb;
 
-                    vec3 blurCross = (n + s + w + e) * 0.25;
-                    vec3 highPass = denoised - blurCross;
-                    vec3 sharpened = denoised + highPass * (uSharpness * 2.6) * adaptiveWeight;
+                    vec3 cNW = texture2D(uTexture, uv - dx - dy).rgb;
+                    vec3 cNE = texture2D(uTexture, uv + dx - dy).rgb;
+                    vec3 cSW = texture2D(uTexture, uv - dx + dy).rgb;
+                    vec3 cSE = texture2D(uTexture, uv + dx + dy).rgb;
 
-                    // 3. Micro-Contrast Clarity & Color Crispness
+                    float w0 = 2.0;
+                    vec3 accColor = center * w0;
+                    float accWeight = w0;
+
+                    float dN = abs(getLuma(cN) - centerLuma);
+                    float wN = exp(dN * dN * invTwoSigmaSq);
+                    accColor += cN * wN; accWeight += wN;
+
+                    float dS = abs(getLuma(cS) - centerLuma);
+                    float wS = exp(dS * dS * invTwoSigmaSq);
+                    accColor += cS * wS; accWeight += wS;
+
+                    float dW = abs(getLuma(cW) - centerLuma);
+                    float wW = exp(dW * dW * invTwoSigmaSq);
+                    accColor += cW * wW; accWeight += wW;
+
+                    float dE = abs(getLuma(cE) - centerLuma);
+                    float wE = exp(dE * dE * invTwoSigmaSq);
+                    accColor += cE * wE; accWeight += wE;
+
+                    float dNW = abs(getLuma(cNW) - centerLuma);
+                    float wNW = exp(dNW * dNW * invTwoSigmaSq) * 0.7;
+                    accColor += cNW * wNW; accWeight += wNW;
+
+                    float dNE = abs(getLuma(cNE) - centerLuma);
+                    float wNE = exp(dNE * dNE * invTwoSigmaSq) * 0.7;
+                    accColor += cNE * wNE; accWeight += wNE;
+
+                    float dSW = abs(getLuma(cSW) - centerLuma);
+                    float wSW = exp(dSW * dSW * invTwoSigmaSq) * 0.7;
+                    accColor += cSW * wSW; accWeight += wSW;
+
+                    float dSE = abs(getLuma(cSE) - centerLuma);
+                    float wSE = exp(dSE * dSE * invTwoSigmaSq) * 0.7;
+                    accColor += cSE * wSE; accWeight += wSE;
+
+                    vec3 denoised = mix(center, accColor / max(accWeight, 0.0001), dnAmount);
+
+                    // 2. Anti-Halo Contrast Adaptive Sharpening (CAS)
+                    vec3 crossAvg = (cN + cS + cW + cE) * 0.25;
+                    vec3 minNeigh = min(denoised, min(min(cN, cS), min(cW, cE)));
+                    vec3 maxNeigh = max(denoised, max(max(cN, cS), max(cW, cE)));
+
+                    vec3 localContrast = clamp(maxNeigh - minNeigh, 0.002, 1.0);
+                    vec3 haloGuard = clamp(1.0 - localContrast * 1.15, 0.20, 1.0);
+
+                    vec3 detail = denoised - crossAvg;
+                    vec3 sharpened = denoised + detail * (shAmount * 1.45) * haloGuard;
+                    sharpened = clamp(sharpened, minNeigh - 0.015, maxNeigh + 0.015);
+
+                    // 3. Micro-Contrast Clarity & Balanced Vibrance
                     float lum = getLuma(sharpened);
-                    float midtoneMask = 0.55 + 0.45 * (1.0 - abs(lum - 0.5) * 2.0);
-                    float contrastCentered = (lum - 0.5) * (1.0 + uClarity * 0.35);
-                    vec3 clarityBoost = sharpened + (sharpened - blurCross) * (uClarity * 1.35 * midtoneMask);
-                    clarityBoost = mix(clarityBoost, clarityBoost + vec3(contrastCentered - (lum - 0.5)), uClarity * 0.35);
+                    float midtoneWeight = 1.0 - clamp(abs(lum - 0.5) * 2.0, 0.0, 1.0);
+                    vec3 microDetail = sharpened - crossAvg;
+                    vec3 clarified = sharpened + microDetail * (clAmount * 0.65 * (0.4 + 0.6 * midtoneWeight));
 
-                    float maxC = max(clarityBoost.r, max(clarityBoost.g, clarityBoost.b));
-                    float minC = min(clarityBoost.r, min(clarityBoost.g, clarityBoost.b));
+                    float maxC = max(clarified.r, max(clarified.g, clarified.b));
+                    float minC = min(clarified.r, min(clarified.g, clarified.b));
                     float sat = maxC - minC;
-                    vec3 finalColor = mix(vec3(getLuma(clarityBoost)), clarityBoost, 1.0 + uClarity * 0.28 * (1.0 - sat));
+                    float vibBoost = clAmount * 0.16 * (1.0 - clamp(sat, 0.0, 1.0));
+                    float outLum = getLuma(clarified);
+                    vec3 finalColor = mix(vec3(outLum), clarified, 1.0 + vibBoost);
 
                     gl_FragColor = vec4(clamp(finalColor, 0.0, 1.0), 1.0);
                 }
