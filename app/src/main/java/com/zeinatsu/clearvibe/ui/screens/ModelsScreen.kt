@@ -12,39 +12,62 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.zeinatsu.clearvibe.engine.AiEnginePrefs
 import com.zeinatsu.clearvibe.engine.AiEngineType
+import com.zeinatsu.clearvibe.engine.ModelDownloader
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var selectedEngine by remember { mutableStateOf(AiEnginePrefs.loadEngine(context)) }
     val vulkanSupported = remember { AiEnginePrefs.hasVulkanSupport(context) }
+
+    val installedMap = remember {
+        mutableStateMapOf<AiEngineType, Boolean>().apply {
+            AiEngineType.entries.forEach { put(it, ModelDownloader.isModelInstalled(context, it)) }
+        }
+    }
+    var downloadingEngine by remember { mutableStateOf<AiEngineType?>(null) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -72,32 +95,70 @@ fun ModelsScreen() {
                         text = if (vulkanSupported) {
                             "Status Vulkan GPU: Tersedia (kompatibel untuk GPU Mali / Xclipse / Adreno)"
                         } else {
-                            "Status Vulkan GPU: Tidak terdeteksi (otomatis memakai OpenGL ES / CPU)"
+                            "Status Vulkan GPU: Tidak terdeteksi (otomatis fallback ke CPU NEON / OpenGL)"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (downloadError != null) {
+                        Text(
+                            text = downloadError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 
             items(AiEngineType.entries) { engine ->
-                val isSelected = selectedEngine == engine
+                val isInstalled = installedMap[engine] ?: !engine.requiresModelDownload
+                val isSelected = selectedEngine == engine && isInstalled
+                val isDownloading = downloadingEngine == engine
+
                 val statusText = when {
                     isSelected -> "Aktif"
-                    engine.requiresVulkan && !vulkanSupported -> "Vulkan Terbatas"
-                    engine.requiresVulkan -> "Siap Dipakai"
-                    else -> "Tersedia"
+                    isDownloading -> "$downloadProgress%"
+                    isInstalled -> "Siap Dipakai"
+                    else -> "Belum Diunduh"
                 }
 
                 ModelInfoCard(
-                    title = engine.title,
-                    subtitle = engine.subtitle,
-                    description = engine.description,
+                    engine = engine,
                     status = statusText,
+                    isInstalled = isInstalled,
                     isSelected = isSelected,
+                    isDownloading = isDownloading,
+                    downloadProgress = downloadProgress,
                     onSelect = {
-                        selectedEngine = engine
-                        AiEnginePrefs.saveEngine(context, engine)
+                        if (isInstalled) {
+                            selectedEngine = engine
+                            AiEnginePrefs.saveEngine(context, engine)
+                            downloadError = null
+                        }
+                    },
+                    onDownload = {
+                        if (downloadingEngine != null) return@ModelInfoCard
+                        downloadingEngine = engine
+                        downloadProgress = 0
+                        downloadError = null
+                        scope.launch {
+                            val result = ModelDownloader.downloadModel(context, engine) { pct ->
+                                downloadProgress = pct
+                            }
+                            downloadingEngine = null
+                            result.onSuccess {
+                                installedMap[engine] = true
+                                selectedEngine = engine
+                                AiEnginePrefs.saveEngine(context, engine)
+                            }.onFailure { err ->
+                                downloadError = "Gagal mengunduh ${engine.title}: ${err.message ?: "Periksa koneksi internet"}"
+                            }
+                        }
+                    },
+                    onDelete = {
+                        ModelDownloader.deleteModel(context, engine)
+                        installedMap[engine] = false
+                        selectedEngine = AiEnginePrefs.loadEngine(context)
                     }
                 )
             }
@@ -107,12 +168,15 @@ fun ModelsScreen() {
 
 @Composable
 private fun ModelInfoCard(
-    title: String,
-    subtitle: String,
-    description: String,
+    engine: AiEngineType,
     status: String,
+    isInstalled: Boolean,
     isSelected: Boolean,
-    onSelect: () -> Unit
+    isDownloading: Boolean,
+    downloadProgress: Int,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -126,7 +190,7 @@ private fun ModelInfoCard(
         border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onSelect() }
+            .clickable(enabled = isInstalled) { onSelect() }
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(
@@ -135,13 +199,13 @@ private fun ModelInfoCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    title,
+                    engine.title,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
                 FilterChip(
                     selected = isSelected,
-                    onClick = onSelect,
+                    onClick = { if (isInstalled) onSelect() else onDownload() },
                     leadingIcon = if (isSelected) {
                         {
                             Icon(
@@ -158,28 +222,74 @@ private fun ModelInfoCard(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                subtitle,
+                engine.subtitle,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                description,
+                engine.description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (isSelected) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+
+            if (isDownloading) {
+                Spacer(modifier = Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            } else if (!isInstalled && engine.requiresModelDownload) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = onDownload,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Digunakan sebagai profil mesin saat proses render",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Unduh Bobot Model (${engine.sizeLabel})")
+                }
+            } else if (isSelected) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "Aktif dipakai untuk preview & render",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    if (engine.requiresModelDownload) {
+                        OutlinedButton(
+                            onClick = onDelete,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Hapus Model",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Hapus", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
         }
