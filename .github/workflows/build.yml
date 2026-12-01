@@ -2,7 +2,7 @@ name: Build ClearVibe APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "**" ]
   workflow_dispatch:
 
 jobs:
@@ -18,17 +18,30 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: gradle
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
+      - name: Setup NCNN Android Vulkan Prebuilt
+        run: |
+          mkdir -p app/src/main/cpp/ncnn
+          curl -fL -o ncnn-android-vulkan.zip https://github.com/Tencent/ncnn/releases/download/20240820/ncnn-20240820-android-vulkan.zip
+          unzip -q ncnn-android-vulkan.zip -d ncnn_tmp
+          NCNN_ROOT=$(find ncnn_tmp -maxdepth 3 -name "arm64-v8a" -type d | head -n 1)
+          if [ -n "$NCNN_ROOT" ]; then
+            cp -r "$NCNN_ROOT" app/src/main/cpp/ncnn/
+          else
+            echo "arm64-v8a folder not found in zip"
+            exit 1
+          fi
+          rm -rf ncnn-android-vulkan.zip ncnn_tmp
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: ./gradlew assembleDebug
 
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClearVibe-Stitch-Debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ClearVibe-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
