@@ -23,6 +23,25 @@ class VideoEnhancerEngine(
         isCancelled: () -> Boolean,
         onProgress: (percent: Int, etaSeconds: Long, renderedFrames: Int, totalFrames: Int, fpsSpeed: Float) -> Unit
     ) {
+        val activeEngine = AiEnginePrefs.loadEngine(context)
+        val effectiveParams = params.copy(
+            sharpness = (params.sharpness * activeEngine.sharpnessBoost).coerceIn(0f, 1.5f),
+            denoise = (params.denoise * activeEngine.denoiseBoost).coerceIn(0f, 1f),
+            clarity = (params.clarity * activeEngine.clarityBoost).coerceIn(0f, 1f)
+        )
+
+        val ncnnReady = activeEngine.requiresModelDownload &&
+            ModelDownloader.isModelInstalled(context, activeEngine) &&
+            NcnnNativeBridge.isLibraryAvailable() &&
+            run {
+                val (pFile, bFile) = ModelDownloader.getModelFiles(context, activeEngine)
+                NcnnNativeBridge.initModel(
+                    paramPath = pFile.absolutePath,
+                    binPath = bFile.absolutePath,
+                    useVulkan = AiEnginePrefs.hasVulkanSupport(context)
+                )
+            }
+
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -72,7 +91,7 @@ class VideoEnhancerEngine(
             val (targetDispW, targetDispH) = computeSocialMediaResolution(
                 dispW = dispW,
                 dispH = dispH,
-                upscale1080p = params.upscale1080p
+                upscale1080p = effectiveParams.upscale1080p
             )
 
             val outWidth = if (isRotated90Or270) targetDispH else targetDispW
@@ -85,7 +104,7 @@ class VideoEnhancerEngine(
             }
             val totalFramesEstimate = ((durationUs / 1_000_000.0) * frameRate).toInt().coerceAtLeast(1)
             val pixelCount = outWidth.toLong() * outHeight.toLong()
-            val bitrate = if (params.upscale1080p || pixelCount >= 1_000_000L) {
+            val bitrate = if (effectiveParams.upscale1080p || pixelCount >= 1_000_000L) {
                 (pixelCount * frameRate * 0.20f).toInt().coerceIn(8_000_000, 16_000_000)
             } else {
                 (pixelCount * frameRate * 0.18f).toInt().coerceIn(4_500_000, 10_000_000)
@@ -167,7 +186,7 @@ class VideoEnhancerEngine(
                         if (hasData) {
                             eglHelper.makeCurrent()
                             eglHelper.updateTexImage()
-                            eglHelper.drawFrame(params)
+                            eglHelper.drawFrame(effectiveParams)
                             eglHelper.setPresentationTime(inBufferInfo.presentationTimeUs * 1_000L)
                             eglHelper.swapBuffers()
 
@@ -242,6 +261,9 @@ class VideoEnhancerEngine(
                 onProgress(100, 0L, renderedFrames, max(totalFramesEstimate, renderedFrames), fpsSpeed)
             }
         } finally {
+            if (ncnnReady) {
+                runCatching { NcnnNativeBridge.release() }
+            }
             runCatching { decoder?.stop(); decoder?.release() }
             runCatching { eglHelper?.release() }
             runCatching { encoder?.stop(); encoder?.release() }
@@ -261,7 +283,6 @@ class VideoEnhancerEngine(
 
         val isPortrait = dispH >= dispW
         val targetShort = 1080f
-        val targetLong = 1920f
 
         return if (isPortrait) {
             val aspect = dispW.toFloat() / dispH.toFloat().coerceAtLeast(1f)
