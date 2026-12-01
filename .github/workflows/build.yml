@@ -20,6 +20,9 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Setup NCNN Android Vulkan Prebuilt
         run: |
           mkdir -p app/src/main/cpp/ncnn
@@ -34,14 +37,26 @@ jobs:
           fi
           rm -rf ncnn-android-vulkan.zip ncnn_tmp
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug
+          else
+            FOUND_GRADLEW=$(find . -maxdepth 3 -name "gradlew" -type f | head -n 1)
+            if [ -n "$FOUND_GRADLEW" ]; then
+              GRADLE_DIR=$(dirname "$FOUND_GRADLEW")
+              chmod +x "$FOUND_GRADLEW"
+              (cd "$GRADLE_DIR" && ./gradlew assembleDebug)
+            else
+              gradle wrapper --gradle-version 8.9 --distribution-type bin
+              chmod +x ./gradlew
+              ./gradlew assembleDebug
+            fi
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClearVibe-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: "**/app/build/outputs/apk/debug/*.apk"
