@@ -101,6 +101,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun tryApplyNcnnIfActive(context: Application, shaderBitmap: Bitmap): Bitmap {
+        if (shaderBitmap.isRecycled || shaderBitmap.width <= 0 || shaderBitmap.height <= 0) {
+            return shaderBitmap
+        }
         val engine = AiEnginePrefs.loadEngine(context)
         if (!engine.requiresModelDownload || !ModelDownloader.isModelInstalled(context, engine)) {
             return shaderBitmap
@@ -111,14 +114,16 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
 
         val (paramFile, binFile) = ModelDownloader.getModelFiles(context, engine)
         val useVulkan = AiEnginePrefs.hasVulkanSupport(context)
-        val initialized = NcnnNativeBridge.initModel(
-            paramPath = paramFile.absolutePath,
-            binPath = binFile.absolutePath,
-            useVulkan = useVulkan
-        )
+        val initialized = runCatching {
+            NcnnNativeBridge.initModel(
+                paramPath = paramFile.absolutePath,
+                binPath = binFile.absolutePath,
+                useVulkan = useVulkan
+            )
+        }.getOrDefault(false)
         if (!initialized) return shaderBitmap
 
-        val maxSide = 256f
+        val maxSide = 224f
         val downScale = minOf(1f, maxSide / maxOf(shaderBitmap.width, shaderBitmap.height))
         val smallInput = if (downScale < 1f) {
             Bitmap.createScaledBitmap(
@@ -150,6 +155,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             if (matched !== shaderBitmap && !shaderBitmap.isRecycled) shaderBitmap.recycle()
             matched
         } else {
+            // Jangan recycle shaderBitmap jika NCNN gagal agar hasil shader tetap aman tampil
             shaderBitmap
         }
     }
@@ -167,16 +173,16 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             val rendered = withContext(Dispatchers.Default) {
                 renderSingleFrameWithGpu(uri, meta, currentParams, referenceBitmap)
             }
-            if (rendered != null && !rendered.isRecycled) {
+            if (rendered != null && !rendered.isRecycled && rendered.width > 0 && rendered.height > 0) {
                 _uiState.update {
                     it.copy(afterPreview = rendered, isGeneratingPreview = false)
                 }
             } else {
+                val safeFallback = _uiState.value.afterPreview
+                    ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    ?: _uiState.value.beforePreview
                 _uiState.update {
-                    it.copy(
-                        afterPreview = it.afterPreview ?: it.beforePreview,
-                        isGeneratingPreview = false
-                    )
+                    it.copy(afterPreview = safeFallback, isGeneratingPreview = false)
                 }
             }
         }
@@ -283,7 +289,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
     private fun rotateBitmap(bitmap: Bitmap, degrees: Float): Bitmap {
         val matrix = Matrix().apply { postRotate(degrees) }
         val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (rotated != bitmap) bitmap.recycle()
+        if (rotated != bitmap && !bitmap.isRecycled) bitmap.recycle()
         return rotated
     }
 
@@ -319,7 +325,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                 ref.height.coerceAtLeast(2),
                 true
             )
-            if (scaled != current) current.recycle()
+            if (scaled != current && !current.isRecycled) current.recycle()
             current = scaled
         }
         return current
@@ -350,7 +356,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                     break
                 }
             }
-            if (trackIndex < 0 || format == null) return null
+            if (trackIndex < 0 || format == null) return referenceBitmap
 
             extractor.selectTrack(trackIndex)
             val targetUs = if (meta.durationMs > 2000L) 1_000_000L else (meta.durationMs * 500L)
@@ -378,10 +384,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             var inputDone = false
             var attempts = 0
 
-            while (renderedBitmap == null && attempts < 80) {
+            while (renderedBitmap == null && attempts < 140) {
                 attempts++
                 if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(10_000)
+                    val inIdx = decoder.dequeueInputBuffer(15_000)
                     if (inIdx >= 0) {
                         val inBuf = decoder.getInputBuffer(inIdx)!!
                         val sampleSize = extractor.readSampleData(inBuf, 0)
@@ -395,7 +401,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, 15_000)
                 if (outIdx >= 0) {
                     val doRender = bufferInfo.size > 0
                     decoder.releaseOutputBuffer(outIdx, doRender)
@@ -404,15 +410,17 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.updateTexImage()
                         eglHelper.drawFrame(effectiveParams)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
-                        val neuralBmp = tryApplyNcnnIfActive(context, bmp)
-                        renderedBitmap = alignToReference(neuralBmp, referenceBitmap, meta)
+                        if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                            val neuralBmp = tryApplyNcnnIfActive(context, bmp)
+                            renderedBitmap = alignToReference(neuralBmp, referenceBitmap, meta)
+                        }
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
             }
-            renderedBitmap
+            renderedBitmap ?: referenceBitmap
         } catch (_: Exception) {
-            null
+            referenceBitmap
         } finally {
             runCatching { decoder?.stop(); decoder?.release() }
             runCatching { eglHelper?.release() }
