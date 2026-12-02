@@ -7,7 +7,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 
 object ModelDownloader {
 
@@ -54,65 +53,25 @@ object ModelDownloader {
         val paramTmp = File(paramFile.parentFile, "${paramFile.name}.tmp")
         val binTmp = File(binFile.parentFile, "${binFile.name}.tmp")
 
-        var connection: HttpURLConnection? = null
         try {
-            onProgress(2)
-            val url = URL(engine.releaseZipUrl)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 45_000
-                instanceFollowRedirects = true
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "ClearVibe-Android")
-            }
-            connection.connect()
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("Server merespons HTTP ${connection.responseCode}")
+            onProgress(3)
+            val validParamUrls = engine.paramUrls.filter { it.endsWith(".param") }
+            val paramDownloaded = downloadFromFirstAvailableUrl(
+                urls = validParamUrls,
+                destination = paramTmp,
+                onProgress = { pct -> onProgress((pct * 0.12f).toInt().coerceIn(3, 15)) }
+            )
+            if (!paramDownloaded || !isValidNcnnParam(paramTmp)) {
+                throw IllegalStateException("Gagal mengunduh file .param model")
             }
 
-            val totalBytes = connection.contentLengthLong
-            var readBytesTotal = 0L
-            var foundParam = false
-            var foundBin = false
-
-            val targetParamName = "${engine.modelBaseName}.param"
-            val targetBinName = "${engine.modelBaseName}.bin"
-
-            ZipInputStream(connection.inputStream.buffered(32 * 1024)).use { zipIn ->
-                while (true) {
-                    val entry = zipIn.nextEntry ?: break
-                    val entryName = entry.name.substringAfterLast('/')
-                    if (!entry.isDirectory && (entryName == targetParamName || entryName == targetBinName)) {
-                        val outTarget = if (entryName == targetParamName) paramTmp else binTmp
-                        FileOutputStream(outTarget).use { out ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val r = zipIn.read(buf)
-                                if (r == -1) break
-                                out.write(buf, 0, r)
-                                readBytesTotal += r
-                                if (totalBytes > 0L) {
-                                    val pct = ((readBytesTotal * 95L) / totalBytes).toInt().coerceIn(5, 95)
-                                    onProgress(pct)
-                                } else {
-                                    onProgress(45)
-                                }
-                            }
-                            out.flush()
-                        }
-                        if (entryName == targetParamName) foundParam = true
-                        if (entryName == targetBinName) foundBin = true
-                    }
-                    zipIn.closeEntry()
-                    if (foundParam && foundBin) break
-                }
-            }
-
-            if (!foundParam || !paramTmp.exists() || paramTmp.length() < 50L) {
-                throw IllegalStateException("File $targetParamName tidak ditemukan di paket model")
-            }
-            if (!foundBin || !binTmp.exists() || binTmp.length() < 10_000L) {
-                throw IllegalStateException("File $targetBinName tidak ditemukan di paket model")
+            val binDownloaded = downloadFromFirstAvailableUrl(
+                urls = engine.binUrls,
+                destination = binTmp,
+                onProgress = { pct -> onProgress((15 + pct * 0.84f).toInt().coerceIn(15, 99)) }
+            )
+            if (!binDownloaded || !binTmp.exists() || binTmp.length() < 10_000L) {
+                throw IllegalStateException("Gagal mengunduh file .bin bobot model")
             }
 
             if (paramFile.exists()) paramFile.delete()
@@ -128,6 +87,75 @@ object ModelDownloader {
             runCatching { if (paramTmp.exists()) paramTmp.delete() }
             runCatching { if (binTmp.exists()) binTmp.delete() }
             Result.failure(e)
+        }
+    }
+
+    private fun isValidNcnnParam(file: File): Boolean {
+        if (!file.exists() || file.length() < 30L) return false
+        return runCatching {
+            file.bufferedReader().use { reader ->
+                val firstLine = reader.readLine()?.trim() ?: ""
+                firstLine.startsWith("7767517")
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun downloadFromFirstAvailableUrl(
+        urls: List<String>,
+        destination: File,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        for (url in urls) {
+            if (downloadSingleFile(url, destination, onProgress)) {
+                return true
+            }
+            runCatching { if (destination.exists()) destination.delete() }
+        }
+        return false
+    }
+
+    private fun downloadSingleFile(
+        urlString: String,
+        destination: File,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL(urlString)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 ClearVibe-Android")
+            }
+            connection.connect()
+            if (connection.responseCode !in 200..299) return false
+
+            val totalBytes = connection.contentLengthLong
+            var downloaded = 0L
+
+            connection.inputStream.buffered(16 * 1024).use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (totalBytes > 0L) {
+                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            onProgress(pct)
+                        } else {
+                            onProgress(50)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            destination.exists() && destination.length() > 0L
+        } catch (_: Exception) {
+            false
         } finally {
             runCatching { connection?.disconnect() }
         }
