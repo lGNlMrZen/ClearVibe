@@ -37,6 +37,16 @@ jobs:
           fi
           rm -rf ncnn-android-vulkan.zip ncnn_tmp
 
+      - name: Bundle RealESRGAN NCNN Models into Assets
+        run: |
+          mkdir -p app/src/main/assets/models
+          BASE_URL="https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models"
+          for name in realesr-animevideov3 realesrgan-x4plus-anime; do
+            curl -fL -o "app/src/main/assets/models/${name}.param" "${BASE_URL}/${name}.param" || true
+            curl -fL -o "app/src/main/assets/models/${name}.bin" "${BASE_URL}/${name}.bin" || true
+          done
+          ls -lh app/src/main/assets/models/
+
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
