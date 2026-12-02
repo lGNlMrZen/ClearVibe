@@ -67,6 +67,7 @@ fun ModelsScreen() {
     }
     var downloadingEngine by remember { mutableStateOf<AiEngineType?>(null) }
     var downloadProgress by remember { mutableIntStateOf(0) }
+    var failedEngine by remember { mutableStateOf<AiEngineType?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -101,11 +102,18 @@ fun ModelsScreen() {
                         color = MaterialTheme.colorScheme.primary
                     )
                     if (downloadError != null) {
-                        Text(
-                            text = downloadError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = downloadError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -114,6 +122,7 @@ fun ModelsScreen() {
                 val isInstalled = installedMap[engine] ?: !engine.requiresModelDownload
                 val isSelected = selectedEngine == engine && isInstalled
                 val isDownloading = downloadingEngine == engine
+                val cardError = if (failedEngine == engine) downloadError else null
 
                 val statusText = when {
                     isSelected -> "Aktif"
@@ -129,10 +138,12 @@ fun ModelsScreen() {
                     isSelected = isSelected,
                     isDownloading = isDownloading,
                     downloadProgress = downloadProgress,
+                    errorMessage = cardError,
                     onSelect = {
                         if (isInstalled) {
                             selectedEngine = engine
                             AiEnginePrefs.saveEngine(context, engine)
+                            failedEngine = null
                             downloadError = null
                         }
                     },
@@ -140,6 +151,7 @@ fun ModelsScreen() {
                         if (downloadingEngine != null) return@ModelInfoCard
                         downloadingEngine = engine
                         downloadProgress = 0
+                        failedEngine = null
                         downloadError = null
                         scope.launch {
                             val result = ModelDownloader.downloadModel(context, engine) { pct ->
@@ -151,7 +163,8 @@ fun ModelsScreen() {
                                 selectedEngine = engine
                                 AiEnginePrefs.saveEngine(context, engine)
                             }.onFailure { err ->
-                                downloadError = "Gagal mengunduh ${engine.title}: ${err.message ?: "Periksa koneksi internet"}"
+                                failedEngine = engine
+                                downloadError = "Gagal (${engine.modelBaseName}): ${err.message ?: "Koneksi gagal"}"
                             }
                         }
                     },
@@ -174,6 +187,7 @@ private fun ModelInfoCard(
     isSelected: Boolean,
     isDownloading: Boolean,
     downloadProgress: Int,
+    errorMessage: String?,
     onSelect: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit
@@ -232,6 +246,15 @@ private fun ModelInfoCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (errorMessage != null && !isDownloading) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
 
             if (isDownloading) {
                 Spacer(modifier = Modifier.height(12.dp))
