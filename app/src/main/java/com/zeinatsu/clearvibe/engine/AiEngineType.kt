@@ -13,7 +13,8 @@ enum class AiEngineType(
     val scaleFactor: Int,
     val modelBaseName: String,
     val sizeLabel: String,
-    val releaseZipUrl: String,
+    val paramUrls: List<String>,
+    val binUrls: List<String>,
     val sharpnessBoost: Float,
     val denoiseBoost: Float,
     val clarityBoost: Float
@@ -27,7 +28,8 @@ enum class AiEngineType(
         scaleFactor = 1,
         modelBaseName = "",
         sizeLabel = "0 MB",
-        releaseZipUrl = "",
+        paramUrls = emptyList(),
+        binUrls = emptyList(),
         sharpnessBoost = 1.0f,
         denoiseBoost = 1.0f,
         clarityBoost = 1.0f
@@ -41,7 +43,17 @@ enum class AiEngineType(
         scaleFactor = 2,
         modelBaseName = "realesr-animevideov3",
         sizeLabel = "~2.5 MB",
-        releaseZipUrl = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
+        paramUrls = listOf(
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/inference_realesrgan_video.py",
+            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesr-animevideov3.param",
+            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-animevideov3.param",
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-animevideov3.param"
+        ),
+        binUrls = listOf(
+            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesr-animevideov3.bin",
+            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-animevideov3.bin",
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-animevideov3.bin"
+        ),
         sharpnessBoost = 1.05f,
         denoiseBoost = 1.10f,
         clarityBoost = 1.08f
@@ -55,7 +67,16 @@ enum class AiEngineType(
         scaleFactor = 4,
         modelBaseName = "realesrgan-x4plus-anime",
         sizeLabel = "~17.9 MB",
-        releaseZipUrl = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
+        paramUrls = listOf(
+            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesrgan-x4plus-anime.param",
+            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesrgan-x4plus-anime.param",
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesrgan-x4plus-anime.param"
+        ),
+        binUrls = listOf(
+            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesrgan-x4plus-anime.bin",
+            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-x4plus-anime.bin",
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-x4plus-anime.bin"
+        ),
         sharpnessBoost = 1.12f,
         denoiseBoost = 1.08f,
         clarityBoost = 1.15f
