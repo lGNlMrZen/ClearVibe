@@ -51,7 +51,7 @@ Java_com_zeinatsu_clearvibe_engine_NcnnNativeBridge_nativeInitModel(
     g_net.opt.use_vulkan_compute = enableGpu;
     g_net.opt.use_fp16_packed = true;
     g_net.opt.use_fp16_storage = true;
-    g_net.opt.use_fp16_arithmetic = false; // Aman untuk presisi warna kulit di GPU Mali/Exynos
+    g_net.opt.use_fp16_arithmetic = false;
     g_net.opt.use_packing_layout = true;
     g_net.opt.num_threads = 4;
 
@@ -106,7 +106,6 @@ Java_com_zeinatsu_clearvibe_engine_NcnnNativeBridge_nativeProcessBitmap(
     const int outH = static_cast<int>(outInfo.height);
     const int scale = std::max(1, static_cast<int>(scaleFactor));
 
-    // Tiling 192x192 dengan overlap 12px agar aman untuk memori GPU HP (Exynos/Mali/Adreno)
     const int tileSize = 192;
     const int pad = 12;
 
@@ -135,11 +134,15 @@ Java_com_zeinatsu_clearvibe_engine_NcnnNativeBridge_nativeProcessBitmap(
             inMat.substract_mean_normalize(nullptr, normVals);
 
             ncnn::Extractor ex = g_net.create_extractor();
-            ex.input("data", inMat);
+            if (ex.input("data", inMat) != 0) {
+                ex.input("in0", inMat);
+            }
+
             ncnn::Mat outMat;
             if (ex.extract("output", outMat) != 0) {
-                // Fallback nama blob umum pada model RealESRGAN / SPAN
-                ex.extract("out", outMat);
+                if (ex.extract("out0", outMat) != 0) {
+                    ex.extract("out", outMat);
+                }
             }
 
             if (outMat.empty()) {
