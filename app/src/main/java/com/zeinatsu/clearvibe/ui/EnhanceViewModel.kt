@@ -118,8 +118,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         )
         if (!initialized) return shaderBitmap
 
-        // Batasi input ke maksimal 320px sisi terpanjang untuk preview agar tetap responsif di HP
-        val maxSide = 320f
+        val maxSide = 256f
         val downScale = minOf(1f, maxSide / maxOf(shaderBitmap.width, shaderBitmap.height))
         val smallInput = if (downScale < 1f) {
             Bitmap.createScaledBitmap(
@@ -129,23 +128,26 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                 true
             )
         } else {
-            shaderBitmap
+            shaderBitmap.copy(Bitmap.Config.ARGB_8888, false)
         }
 
-        val upscaled = NcnnNativeBridge.upscaleBitmap(smallInput, engine.scaleFactor)
-        if (smallInput !== shaderBitmap) {
+        val upscaled = runCatching {
+            NcnnNativeBridge.upscaleBitmap(smallInput, engine.scaleFactor)
+        }.getOrNull()
+
+        if (smallInput !== shaderBitmap && !smallInput.isRecycled) {
             smallInput.recycle()
         }
 
-        return if (upscaled != null) {
+        return if (upscaled != null && !upscaled.isRecycled && upscaled.width > 0 && upscaled.height > 0) {
             val matched = Bitmap.createScaledBitmap(
                 upscaled,
                 shaderBitmap.width.coerceAtLeast(2),
                 shaderBitmap.height.coerceAtLeast(2),
                 true
             )
-            if (matched !== upscaled) upscaled.recycle()
-            if (matched !== shaderBitmap) shaderBitmap.recycle()
+            if (matched !== upscaled && !upscaled.isRecycled) upscaled.recycle()
+            if (matched !== shaderBitmap && !shaderBitmap.isRecycled) shaderBitmap.recycle()
             matched
         } else {
             shaderBitmap
@@ -165,12 +167,17 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             val rendered = withContext(Dispatchers.Default) {
                 renderSingleFrameWithGpu(uri, meta, currentParams, referenceBitmap)
             }
-            if (rendered != null) {
+            if (rendered != null && !rendered.isRecycled) {
                 _uiState.update {
                     it.copy(afterPreview = rendered, isGeneratingPreview = false)
                 }
             } else {
-                _uiState.update { it.copy(isGeneratingPreview = false) }
+                _uiState.update {
+                    it.copy(
+                        afterPreview = it.afterPreview ?: it.beforePreview,
+                        isGeneratingPreview = false
+                    )
+                }
             }
         }
     }
