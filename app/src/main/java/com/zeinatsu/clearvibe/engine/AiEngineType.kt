@@ -44,13 +44,13 @@ enum class AiEngineType(
         modelBaseName = "realesr-animevideov3",
         sizeLabel = "~2.5 MB",
         paramUrls = listOf(
-            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/inference_realesrgan_video.py",
             "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesr-animevideov3.param",
             "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-animevideov3.param",
             "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-animevideov3.param"
         ),
         binUrls = listOf(
             "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesr-animevideov3.bin",
+            "https://media.githubusercontent.com/media/nihui/realesrgan-ncnn-vulkan/master/models/realesr-animevideov3.bin",
             "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-animevideov3.bin",
             "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-animevideov3.bin"
         ),
@@ -69,11 +69,12 @@ enum class AiEngineType(
         sizeLabel = "~17.9 MB",
         paramUrls = listOf(
             "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesrgan-x4plus-anime.param",
-            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesrgan-x4plus-anime.param",
-            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesrgan-x4plus-anime.param"
+            "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-x4plus-anime.param",
+            "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-x4plus-anime.param"
         ),
         binUrls = listOf(
-            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesrgan-x4plus-anime.bin",
+            "https://raw.githubusercontent.com/nihui/realesrgan-ncnn-vulkan/master/models/realesr-x4plus-anime.bin",
+            "https://media.githubusercontent.com/media/nihui/realesrgan-ncnn-vulkan/master/models/realesr-x4plus-anime.bin",
             "https://cdn.jsdelivr.net/gh/nihui/realesrgan-ncnn-vulkan@master/models/realesr-x4plus-anime.bin",
             "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/models/realesr-x4plus-anime.bin"
         ),
