@@ -28,9 +28,9 @@ object ModelDownloader {
         val pAsset = "models/${engine.modelBaseName}.param"
         val bAsset = "models/${engine.modelBaseName}.bin"
         return runCatching {
-            context.assets.open(pAsset).use { it.available() > 0 || it.read() != -1 }
-            context.assets.open(bAsset).use { it.available() > 0 || it.read() != -1 }
-            true
+            val pOk = context.assets.open(pAsset).use { it.read() != -1 }
+            val bOk = context.assets.open(bAsset).use { it.read() != -1 }
+            pOk && bOk
         }.getOrDefault(false)
     }
 
@@ -38,7 +38,7 @@ object ModelDownloader {
         if (!engine.requiresModelDownload) return true
         val (paramFile, binFile) = getModelFiles(context, engine)
         return paramFile.exists() && paramFile.length() > 20L &&
-            binFile.exists() && binFile.length() > 1_000L
+            binFile.exists() && binFile.length() >= 100L
     }
 
     fun deleteModel(context: Context, engine: AiEngineType) {
@@ -65,36 +65,38 @@ object ModelDownloader {
         val binTmp = File(binFile.parentFile, "${binFile.name}.tmp")
 
         try {
-            onProgress(10)
+            onProgress(15)
 
-            // 1. Coba salin dari assets/models/ (hasil bundle GitHub Actions)
             if (hasBundledAsset(context, engine)) {
                 copyAssetToFile(context, "models/${engine.modelBaseName}.param", paramTmp)
-                onProgress(35)
+                onProgress(50)
                 copyAssetToFile(context, "models/${engine.modelBaseName}.bin", binTmp)
-                onProgress(85)
+                onProgress(90)
             } else {
-                // 2. Fallback unduh langsung dari URL jika tidak ada di assets
-                val pOk = downloadFromUrls(engine.paramUrls, paramTmp) { p ->
-                    onProgress((p * 0.2f).toInt().coerceIn(10, 30))
+                val pErr = downloadFromUrls(engine.paramUrls, paramTmp) { p ->
+                    onProgress((15 + p * 0.25f).toInt().coerceIn(15, 40))
                 }
-                if (!pOk) throw IllegalStateException("Gagal mengunduh file .param")
+                if (pErr != null) {
+                    throw IllegalStateException("Gagal mengunduh file .param ($pErr)")
+                }
 
-                val bOk = downloadFromUrls(engine.binUrls, binTmp) { p ->
-                    onProgress((30 + p * 0.65f).toInt().coerceIn(30, 95))
+                val bErr = downloadFromUrls(engine.binUrls, binTmp) { p ->
+                    onProgress((40 + p * 0.55f).toInt().coerceIn(40, 95))
                 }
-                if (!bOk) throw IllegalStateException("Gagal mengunduh file .bin")
+                if (bErr != null) {
+                    throw IllegalStateException("Gagal mengunduh file .bin ($bErr)")
+                }
             }
 
-            if (!paramTmp.exists() || paramTmp.length() < 20L || !binTmp.exists() || binTmp.length() < 1_000L) {
-                throw IllegalStateException("File model tidak lengkap di paket APK")
+            if (!paramTmp.exists() || paramTmp.length() < 20L || !binTmp.exists() || binTmp.length() < 100L) {
+                throw IllegalStateException("File model tidak lengkap")
             }
 
             if (paramFile.exists()) paramFile.delete()
             if (binFile.exists()) binFile.delete()
 
             if (!paramTmp.renameTo(paramFile) || !binTmp.renameTo(binFile)) {
-                throw IllegalStateException("Gagal menyimpan file model ke penyimpanan internal")
+                throw IllegalStateException("Gagal menyimpan file model ke folder internal")
             }
 
             onProgress(100)
@@ -124,30 +126,36 @@ object ModelDownloader {
         urls: List<String>,
         destination: File,
         onProgress: (Int) -> Unit
-    ): Boolean {
+    ): String? {
+        if (urls.isEmpty()) return "URL kosong"
+        var lastReason = "Koneksi gagal"
         for (url in urls) {
-            if (downloadSingleFile(url, destination, onProgress)) return true
+            val res = downloadSingleFile(url, destination, onProgress)
+            if (res == null) return null
+            lastReason = res
             runCatching { if (destination.exists()) destination.delete() }
         }
-        return false
+        return lastReason
     }
 
     private fun downloadSingleFile(
         urlString: String,
         destination: File,
         onProgress: (Int) -> Unit
-    ): Boolean {
+    ): String? {
         var connection: HttpURLConnection? = null
         return try {
             val url = URL(urlString)
             connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = 12_000
+                readTimeout = 20_000
                 instanceFollowRedirects = true
                 requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 ClearVibe")
             }
             connection.connect()
-            if (connection.responseCode !in 200..299) return false
+            val code = connection.responseCode
+            if (code !in 200..299) return "HTTP $code"
 
             val totalBytes = connection.contentLengthLong
             var downloaded = 0L
@@ -169,9 +177,9 @@ object ModelDownloader {
                     output.flush()
                 }
             }
-            destination.exists() && destination.length() > 0L
-        } catch (_: Exception) {
-            false
+            if (destination.exists() && destination.length() > 0L) null else "File kosong"
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "error"}"
         } finally {
             runCatching { connection?.disconnect() }
         }
