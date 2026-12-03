@@ -112,6 +112,17 @@ class EglRenderHelper(
         shaderProgram?.draw(oesTextureId, stMatrix, width, height, params)
     }
 
+    fun applyVulkanCompute(params: EnhanceParams, flipVertical: Boolean = true): Bitmap {
+        val glBitmap = readPixelsToBitmap(flipVertical = flipVertical)
+        val vulkanBitmap = VulkanComputeBridge.enhanceBitmap(glBitmap, params)
+        return if (vulkanBitmap != null && !vulkanBitmap.isRecycled) {
+            if (!glBitmap.isRecycled) glBitmap.recycle()
+            vulkanBitmap
+        } else {
+            glBitmap
+        }
+    }
+
     fun setPresentationTime(nsecs: Long) {
         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, nsecs)
     }
