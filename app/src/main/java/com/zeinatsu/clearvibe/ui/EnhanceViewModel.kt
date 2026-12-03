@@ -17,8 +17,7 @@ import com.zeinatsu.clearvibe.engine.AiEngineType
 import com.zeinatsu.clearvibe.engine.EglRenderHelper
 import com.zeinatsu.clearvibe.engine.EnhanceParams
 import com.zeinatsu.clearvibe.engine.EnhancePreset
-import com.zeinatsu.clearvibe.engine.ModelDownloader
-import com.zeinatsu.clearvibe.engine.NcnnNativeBridge
+import com.zeinatsu.clearvibe.engine.OnnxEnhancerEngine
 import com.zeinatsu.clearvibe.engine.VideoMetadata
 import com.zeinatsu.clearvibe.service.EnhanceForegroundService
 import com.zeinatsu.clearvibe.service.RenderStatus
@@ -100,66 +99,6 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    private fun tryApplyNcnnIfActive(context: Application, shaderBitmap: Bitmap): Bitmap {
-        if (shaderBitmap.isRecycled || shaderBitmap.width <= 0 || shaderBitmap.height <= 0) {
-            return shaderBitmap
-        }
-        val engine = AiEnginePrefs.loadEngine(context)
-        if (!engine.requiresModelDownload || !ModelDownloader.isModelInstalled(context, engine)) {
-            return shaderBitmap
-        }
-        if (!NcnnNativeBridge.isLibraryAvailable()) {
-            return shaderBitmap
-        }
-
-        val (paramFile, binFile) = ModelDownloader.getModelFiles(context, engine)
-        val useVulkan = AiEnginePrefs.hasVulkanSupport(context)
-        val initialized = runCatching {
-            NcnnNativeBridge.initModel(
-                paramPath = paramFile.absolutePath,
-                binPath = binFile.absolutePath,
-                useVulkan = useVulkan
-            )
-        }.getOrDefault(false)
-        if (!initialized) return shaderBitmap
-
-        val maxSide = 224f
-        val downScale = minOf(1f, maxSide / maxOf(shaderBitmap.width, shaderBitmap.height))
-        val smallInput = if (downScale < 1f) {
-            Bitmap.createScaledBitmap(
-                shaderBitmap,
-                (shaderBitmap.width * downScale).toInt().coerceAtLeast(16),
-                (shaderBitmap.height * downScale).toInt().coerceAtLeast(16),
-                true
-            )
-        } else {
-            shaderBitmap.copy(Bitmap.Config.ARGB_8888, false)
-        }
-
-        val upscaled = runCatching {
-            NcnnNativeBridge.upscaleBitmap(smallInput, engine.scaleFactor)
-        }.getOrNull()
-
-        if (smallInput !== shaderBitmap && !smallInput.isRecycled) {
-            smallInput.recycle()
-        }
-
-        return if (upscaled != null && !upscaled.isRecycled && upscaled.width > 0 && upscaled.height > 0) {
-            val matched = Bitmap.createScaledBitmap(
-                upscaled,
-                shaderBitmap.width.coerceAtLeast(2),
-                shaderBitmap.height.coerceAtLeast(2),
-                true
-            )
-            if (matched !== upscaled && !upscaled.isRecycled) upscaled.recycle()
-            if (matched !== shaderBitmap && !shaderBitmap.isRecycled) shaderBitmap.recycle()
-            matched
-        } else {
-            // Jangan recycle shaderBitmap jika NCNN gagal agar hasil shader tetap aman tampil
-            shaderBitmap
-        }
-    }
-
     private fun refreshGpuPreview() {
         val uri = _uiState.value.selectedUri ?: return
         val meta = _uiState.value.metadata ?: return
@@ -168,10 +107,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
 
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
-            delay(90)
+            delay(100)
             _uiState.update { it.copy(isGeneratingPreview = true) }
             val rendered = withContext(Dispatchers.Default) {
-                renderSingleFrameWithGpu(uri, meta, currentParams, referenceBitmap)
+                renderSingleFrameWithOnnx(uri, meta, currentParams, referenceBitmap)
             }
             if (rendered != null && !rendered.isRecycled && rendered.width > 0 && rendered.height > 0) {
                 _uiState.update {
@@ -200,10 +139,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         } else {
             "${minOf(meta.displayWidth, meta.displayHeight)}p Asli"
         }
-        val resLabel = if (engine == AiEngineType.OPENGL_SHADER) {
+        val resLabel = if (engine == AiEngineType.OPENGL_FAST) {
             baseRes
         } else {
-            "$baseRes • ${engine.modelBaseName}"
+            "$baseRes • ONNX AI"
         }
 
         EnhanceForegroundService.start(
@@ -331,7 +270,7 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return current
     }
 
-    private fun renderSingleFrameWithGpu(
+    private fun renderSingleFrameWithOnnx(
         uri: Uri,
         meta: VideoMetadata,
         params: EnhanceParams,
@@ -411,8 +350,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                         eglHelper.drawFrame(effectiveParams)
                         val bmp = eglHelper.readPixelsToBitmap(flipVertical = true)
                         if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-                            val neuralBmp = tryApplyNcnnIfActive(context, bmp)
-                            renderedBitmap = alignToReference(neuralBmp, referenceBitmap, meta)
+                            val onnxBmp = OnnxEnhancerEngine.enhanceBitmap(context, bmp, effectiveParams)
+                            if (onnxBmp !== bmp && !bmp.isRecycled) bmp.recycle()
+                            renderedBitmap = alignToReference(onnxBmp, referenceBitmap, meta)
                         }
                     }
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
