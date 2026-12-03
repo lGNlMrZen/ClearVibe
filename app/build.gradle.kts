@@ -12,26 +12,16 @@ android {
         applicationId = "com.zeinatsu.clearvibe"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "3.0.0-onnx"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-
-        externalNativeBuild {
-            cmake {
-                cppFlags += listOf("-std=c++17", "-O3", "-fexceptions", "-frtti")
-                arguments += listOf("-DANDROID_STL=c++_shared")
-            }
-        }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
+    androidResources {
+        noCompress += listOf("onnx")
     }
 
     buildTypes {
@@ -57,12 +47,6 @@ android {
     buildFeatures {
         compose = true
     }
-
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
-    }
 }
 
 dependencies {
@@ -78,4 +62,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
+
+    // ONNX Runtime Mobile (CPU XNNPACK + NNAPI)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
 }
