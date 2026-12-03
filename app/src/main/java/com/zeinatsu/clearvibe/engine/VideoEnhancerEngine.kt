@@ -1,6 +1,7 @@
 package com.zeinatsu.clearvibe.engine
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -29,24 +30,15 @@ class VideoEnhancerEngine(
             denoise = (params.denoise * activeEngine.denoiseBoost).coerceIn(0f, 1f),
             clarity = (params.clarity * activeEngine.clarityBoost).coerceIn(0f, 1f)
         )
-
-        val ncnnReady = activeEngine.requiresModelDownload &&
-            ModelDownloader.isModelInstalled(context, activeEngine) &&
-            NcnnNativeBridge.isLibraryAvailable() &&
-            run {
-                val (pFile, bFile) = ModelDownloader.getModelFiles(context, activeEngine)
-                NcnnNativeBridge.initModel(
-                    paramPath = pFile.absolutePath,
-                    binPath = bFile.absolutePath,
-                    useVulkan = AiEnginePrefs.hasVulkanSupport(context)
-                )
-            }
+        val useOnnx = activeEngine != AiEngineType.OPENGL_FAST &&
+            OnnxEnhancerEngine.isModelAvailable(context, activeEngine)
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var eglHelper: EglRenderHelper? = null
+        var blitter: BitmapSurfaceBlitter? = null
         var muxerStarted = false
         var videoTrackIndex = -1
         var audioMuxTrackIndex = -1
@@ -132,11 +124,13 @@ class VideoEnhancerEngine(
             val encoderSurface = encoder.createInputSurface()
             encoder.start()
 
-            eglHelper = EglRenderHelper(outWidth, outHeight, encoderSurface)
+            if (useOnnx) {
+                eglHelper = EglRenderHelper(outWidth, outHeight, encoderInputSurface = null)
+                blitter = BitmapSurfaceBlitter(outWidth, outHeight, encoderSurface)
+            } else {
+                eglHelper = EglRenderHelper(outWidth, outHeight, encoderInputSurface = encoderSurface)
+            }
 
-            // Rotasi sudah dibaca di atas dan akan diterapkan lewat muxer.setOrientationHint().
-            // Nolkan di decoder supaya transform matrix SurfaceTexture tidak ikut memutar
-            // frame (kalau tidak, rotasi terjadi dua kali di sebagian perangkat).
             if (Build.VERSION.SDK_INT >= 23) {
                 vFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
             }
@@ -187,8 +181,26 @@ class VideoEnhancerEngine(
                             eglHelper.makeCurrent()
                             eglHelper.updateTexImage()
                             eglHelper.drawFrame(effectiveParams)
-                            eglHelper.setPresentationTime(inBufferInfo.presentationTimeUs * 1_000L)
-                            eglHelper.swapBuffers()
+
+                            if (useOnnx && blitter != null) {
+                                val rawBmp: Bitmap = eglHelper.readPixelsToBitmap(flipVertical = true)
+                                val aiBmp: Bitmap = OnnxEnhancerEngine.enhanceBitmap(context, rawBmp, effectiveParams)
+                                if (aiBmp !== rawBmp && !rawBmp.isRecycled) {
+                                    rawBmp.recycle()
+                                }
+                                val finalBmp = if (aiBmp.width != outWidth || aiBmp.height != outHeight) {
+                                    Bitmap.createScaledBitmap(aiBmp, outWidth, outHeight, true).also {
+                                        if (it !== aiBmp && !aiBmp.isRecycled) aiBmp.recycle()
+                                    }
+                                } else {
+                                    aiBmp
+                                }
+                                blitter.drawBitmapAndSwap(finalBmp, inBufferInfo.presentationTimeUs)
+                                if (!finalBmp.isRecycled) finalBmp.recycle()
+                            } else {
+                                eglHelper.setPresentationTime(inBufferInfo.presentationTimeUs * 1_000L)
+                                eglHelper.swapBuffers()
+                            }
 
                             renderedFrames++
                             val ratio = if (durationUs > 0L) {
@@ -261,9 +273,8 @@ class VideoEnhancerEngine(
                 onProgress(100, 0L, renderedFrames, max(totalFramesEstimate, renderedFrames), fpsSpeed)
             }
         } finally {
-            if (ncnnReady) {
-                runCatching { NcnnNativeBridge.release() }
-            }
+            runCatching { OnnxEnhancerEngine.release() }
+            runCatching { blitter?.release() }
             runCatching { decoder?.stop(); decoder?.release() }
             runCatching { eglHelper?.release() }
             runCatching { encoder?.stop(); encoder?.release() }
