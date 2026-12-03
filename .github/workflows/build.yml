@@ -20,6 +20,11 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      - name: Install glslang for Vulkan Compute Shader
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools || true
+          which glslangValidator || true
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
