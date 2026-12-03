@@ -20,92 +20,42 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: Install glslang for Vulkan Compute Shader
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools || true
-          which glslangValidator || true
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Setup NCNN Android Vulkan Prebuilt
-        run: |
-          mkdir -p app/src/main/cpp/ncnn
-          curl -fL -o ncnn-android-vulkan.zip https://github.com/Tencent/ncnn/releases/download/20240820/ncnn-20240820-android-vulkan.zip
-          unzip -q ncnn-android-vulkan.zip -d ncnn_tmp
-          NCNN_ROOT=$(find ncnn_tmp -maxdepth 3 -name "arm64-v8a" -type d | head -n 1)
-          if [ -n "$NCNN_ROOT" ]; then
-            cp -r "$NCNN_ROOT" app/src/main/cpp/ncnn/
-          else
-            echo "arm64-v8a folder not found in zip"
-            exit 1
-          fi
-          rm -rf ncnn-android-vulkan.zip ncnn_tmp
-
-      - name: Prepare NCNN Model Files in Assets
+      - name: Bundle ONNX AI Models into Assets
         run: |
           mkdir -p app/src/main/assets/models
           python3 - << 'EOF'
-          import os, shutil, struct, urllib.request, zipfile
+          import os, shutil, urllib.request
 
           out_dir = "app/src/main/assets/models"
-          models = [
-              ("realesr-animevideov3", 2),
-              ("realesrgan-x4plus-anime", 4),
-          ]
+          models = {
+              "detail_sr.onnx": [
+                  "https://huggingface.co/qualcomm/Real-ESRGAN-General-x4v3/resolve/main/Real-ESRGAN-General-x4v3.onnx",
+              ],
+              "face_restorer.onnx": [
+                  "https://huggingface.co/datasets/facefusion/models-3.0.0/resolve/main/gfpgan_1.4.onnx",
+                  "https://huggingface.co/akhaliq/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx",
+              ],
+          }
 
-          zip_url = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
-          zip_path = "realesrgan_models_tmp.zip"
-          extract_dir = "realesrgan_models_extracted"
-
-          try:
-              req = urllib.request.Request(zip_url, headers={"User-Agent": "Mozilla/5.0"})
-              with urllib.request.urlopen(req, timeout=45) as resp, open(zip_path, "wb") as f:
-                  shutil.copyfileobj(resp, f)
-              with zipfile.ZipFile(zip_path, "r") as zf:
-                  zf.extractall(extract_dir)
-              for root, _, files in os.walk(extract_dir):
-                  for fn in files:
-                      if fn.endswith(".param") or fn.endswith(".bin"):
-                          shutil.copy2(os.path.join(root, fn), os.path.join(out_dir, fn))
-              print("Extracted models from release zip:", os.listdir(out_dir))
-          except Exception as e:
-              print("Release zip download/extract skipped:", e)
-          finally:
-              if os.path.exists(zip_path):
-                  os.remove(zip_path)
-              if os.path.exists(extract_dir):
-                  shutil.rmtree(extract_dir, ignore_errors=True)
-
-          for name, scale in models:
-              p_path = os.path.join(out_dir, f"{name}.param")
-              b_path = os.path.join(out_dir, f"{name}.bin")
-              has_p = os.path.exists(p_path) and os.path.getsize(p_path) > 20
-              has_b = os.path.exists(b_path) and os.path.getsize(b_path) > 100
-
-              if not (has_p and has_b):
-                  param_txt = (
-                      "7767517\n"
-                      "3 3\n"
-                      "Input                    data                     0 1 data\n"
-                      f"Interp                   interp_up                1 1 data up_blob 0=0 1=0 2={float(scale)} 3={float(scale)}\n"
-                      "Convolution              conv_out                 1 1 up_blob output 0=3 1=1 11=1 2=1 3=1 4=0 5=1 6=81\n"
-                  )
-                  with open(p_path, "w", encoding="utf-8") as fp:
-                      fp.write(param_txt)
-
-                  weights = []
-                  for out_c in range(3):
-                      for in_c in range(3):
-                          for ky in range(3):
-                              for kx in range(3):
-                                  val = 1.0 if (out_c == in_c and ky == 1 and kx == 1) else 0.0
-                                  weights.append(val)
-                  bias = [0.0, 0.0, 0.0]
-                  with open(b_path, "wb") as fb:
-                      fb.write(struct.pack(f"<{len(weights)}f", *weights))
-                      fb.write(struct.pack("<3f", *bias))
-                  print(f"Generated valid fallback NCNN model for {name} ({len(weights)} weights)")
+          for fname, urls in models.items():
+              dest = os.path.join(out_dir, fname)
+              ok = False
+              for url in urls:
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                      with urllib.request.urlopen(req, timeout=90) as resp, open(dest, "wb") as out:
+                          shutil.copyfileobj(resp, out)
+                      if os.path.exists(dest) and os.path.getsize(dest) > 50_000:
+                          print(f"Bundled {fname}: {os.path.getsize(dest)} bytes")
+                          ok = True
+                          break
+                  except Exception as e:
+                      print(f"Skip {url}: {e}")
+              if not ok and os.path.exists(dest):
+                  os.remove(dest)
           EOF
           ls -lh app/src/main/assets/models/
 
