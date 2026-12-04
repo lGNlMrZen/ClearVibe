@@ -303,7 +303,7 @@ fun SplashScreen(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "Versi 1.0.0 • Pemrosesan Lokal 100% On-Device",
+                        text = "Pemrosesan Lokal 100% On-Device",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
