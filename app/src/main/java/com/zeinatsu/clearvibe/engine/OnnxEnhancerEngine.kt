@@ -114,8 +114,6 @@ object OnnxEnhancerEngine {
         val tensorInfo = session.inputInfo[inputName]?.info as? TensorInfo
         val shape = tensorInfo?.shape
 
-        // Jika model punya dimensi tetap (misal 512x512 atau 128x128), ikuti dimensi model.
-        // Jika dinamis (-1), jaga rasio aspek dengan sisi terpanjang 256px agar cepat di HP.
         val fixedH = shape?.getOrNull(2)?.toInt()?.takeIf { it in 64..1024 }
         val fixedW = shape?.getOrNull(3)?.toInt()?.takeIf { it in 64..1024 }
 
@@ -197,14 +195,13 @@ object OnnxEnhancerEngine {
 
                     val rawOut = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
                     rawOut.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
-                    val matched = if (outW == source.width && outH == source.height) {
+                    if (outW == source.width && outH == source.height) {
                         rawOut
                     } else {
                         Bitmap.createScaledBitmap(rawOut, source.width, source.height, true).also {
                             if (it !== rawOut && !rawOut.isRecycled) rawOut.recycle()
                         }
                     }
-                    matched
                 }
             }
         }.getOrNull()
@@ -229,10 +226,10 @@ object OnnxEnhancerEngine {
         val dst = IntArray(w * h)
         base.getPixels(src, 0, w, 0, 0, w, h)
 
-        val sharpGain = (params.sharpness / 1.5f).coerceIn(0f, 1.25f) * (if (aiApplied) 0.70f else 1.20f)
-        val denoiseGain = params.denoise.coerceIn(0f, 1f) * (if (aiApplied) 0.55f else 1.0f)
-        val clarityGain = params.clarity.coerceIn(0f, 1f)
-        val sigmaSq = (0.04f + denoiseGain * 0.20f).let { it * it }
+        val sharpGain = (params.sharpness / 1.5f).coerceIn(0f, 1.5f) * (if (aiApplied) 1.15f else 1.45f)
+        val denoiseGain = params.denoise.coerceIn(0f, 1f) * (if (aiApplied) 0.65f else 1.0f)
+        val clarityGain = params.clarity.coerceIn(0f, 1.2f)
+        val sigmaSq = (0.04f + denoiseGain * 0.22f).let { it * it }
 
         for (y in 0 until h) {
             val upOff = (y - 1).coerceAtLeast(0) * w
@@ -248,6 +245,10 @@ object OnnxEnhancerEngine {
                 val sPx = src[dnOff + x]
                 val wPx = src[rowOff + xLt]
                 val ePx = src[rowOff + xRt]
+                val nwPx = src[upOff + xLt]
+                val nePx = src[upOff + xRt]
+                val swPx = src[dnOff + xLt]
+                val sePx = src[dnOff + xRt]
 
                 val cR = ((cPx ushr 16) and 0xFF) / 255f
                 val cG = ((cPx ushr 8) and 0xFF) / 255f
@@ -284,14 +285,51 @@ object OnnxEnhancerEngine {
                 val dnG = cG + (((cG + nG * wN + sG * wS + wG * wW + eG * wE) / wSum) - cG) * denoiseGain
                 val dnB = cB + (((cB + nB * wN + sB * wS + wB * wW + eB * wE) / wSum) - cB) * denoiseGain
 
-                val avgR = (nR + sR + wR + eR) * 0.25f
-                val avgG = (nG + sG + wG + eG) * 0.25f
-                val avgB = (nB + sB + wB + eB) * 0.25f
+                val avg4R = (nR + sR + wR + eR) * 0.25f
+                val avg4G = (nG + sG + wG + eG) * 0.25f
+                val avg4B = (nB + sB + wB + eB) * 0.25f
 
-                val boost = sharpGain * 1.35f + clarityGain * 0.45f
-                val outR = ((dnR + (dnR - avgR) * boost).coerceIn(0f, 1f) * 255f).toInt()
-                val outG = ((dnG + (dnG - avgG) * boost).coerceIn(0f, 1f) * 255f).toInt()
-                val outB = ((dnB + (dnB - avgB) * boost).coerceIn(0f, 1f) * 255f).toInt()
+                val nwR = ((nwPx ushr 16) and 0xFF) / 255f
+                val nwG = ((nwPx ushr 8) and 0xFF) / 255f
+                val nwB = (nwPx and 0xFF) / 255f
+
+                val neR = ((nePx ushr 16) and 0xFF) / 255f
+                val neG = ((nePx ushr 8) and 0xFF) / 255f
+                val neB = (nePx and 0xFF) / 255f
+
+                val swR = ((swPx ushr 16) and 0xFF) / 255f
+                val swG = ((swPx ushr 8) and 0xFF) / 255f
+                val swB = (swPx and 0xFF) / 255f
+
+                val seR = ((sePx ushr 16) and 0xFF) / 255f
+                val seG = ((sePx ushr 8) and 0xFF) / 255f
+                val seB = (sePx and 0xFF) / 255f
+
+                val avg8R = (nR + sR + wR + eR + nwR + neR + swR + seR) / 8f
+                val avg8G = (nG + sG + wG + eG + nwG + neG + swG + seG) / 8f
+                val avg8B = (nB + sB + wB + eB + nwB + neB + swB + seB) / 8f
+
+                // Detail tepi lokal + detail mikro + clarity kontras
+                val edgeDetailR = dnR - avg4R
+                val edgeDetailG = dnG - avg4G
+                val edgeDetailB = dnB - avg4B
+
+                val microDetailR = dnR - avg8R
+                val microDetailG = dnG - avg8G
+                val microDetailB = dnB - avg8B
+
+                val dnLum = 0.299f * dnR + 0.587f * dnG + 0.114f * dnB
+                val clarityDelta = (dnLum - 0.5f) * clarityGain * 0.28f
+
+                val sharpWeight = sharpGain * 1.95f
+                val microWeight = sharpGain * 0.85f + clarityGain * 0.65f
+
+                val outR = ((dnR + edgeDetailR * sharpWeight + microDetailR * microWeight + clarityDelta)
+                    .coerceIn(0f, 1f) * 255f).toInt()
+                val outG = ((dnG + edgeDetailG * sharpWeight + microDetailG * microWeight + clarityDelta)
+                    .coerceIn(0f, 1f) * 255f).toInt()
+                val outB = ((dnB + edgeDetailB * sharpWeight + microDetailB * microWeight + clarityDelta)
+                    .coerceIn(0f, 1f) * 255f).toInt()
 
                 dst[rowOff + x] = Color.argb(255, outR, outG, outB)
             }
